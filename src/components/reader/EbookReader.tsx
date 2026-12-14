@@ -34,6 +34,7 @@ import {
   Moon,
   MoreHorizontal,
   Plus,
+  Quote,
   ScrollText,
   Search,
   Share2,
@@ -42,15 +43,25 @@ import {
   Trash2,
   Type,
   Volume2,
+  Wand2,
   X,
+  Zap,
 } from 'lucide-react'
 import { ShareBookModal } from '@/components/cloud/ShareBookModal'
 import { AiPanelTab } from '@/components/reader/AiPanelTab'
+import { DictionaryModal } from '@/components/reader/DictionaryModal'
+import { QuoteCardModal } from '@/components/reader/QuoteCardModal'
+import {
+  AutoScrollFloatingBar,
+  ReadingRulerOverlay,
+  RsvpSpeedReaderModal,
+} from '@/components/reader/ReadingTools'
 import {
   MobileReaderDock,
   ReaderShortcutsModal,
   UnifiedTtsBar,
 } from '@/components/reader/ReaderChrome'
+import { ReplaceRulesModal } from '@/components/reader/ReplaceRulesModal'
 import { SelectionAiModal } from '@/components/reader/SelectionAiModal'
 import {
   EditHighlightDialog,
@@ -90,6 +101,8 @@ import {
   type ReadingFont,
 } from '@/lib/preferencesContext'
 import { splitIntoSentences, type SelectionPayload } from '@/lib/readerText'
+import { downloadTextFile, exportBookNotesMarkdown, slugifyFilename } from '@/lib/exportNotes'
+import { applyBionicToDocument } from '@/lib/readingEnhancers'
 import type {
   Book,
   Bookmark,
@@ -330,9 +343,16 @@ interface EbookSelectionState {
 interface EbookReaderProps {
   book: Book
   foliateBook: FoliateBook
+  embedded?: boolean
+  onReloadBook?: () => void
 }
 
-export function EbookReader({ book, foliateBook }: EbookReaderProps) {
+export function EbookReader({
+  book,
+  foliateBook,
+  embedded = false,
+  onReloadBook,
+}: EbookReaderProps) {
   const navigate = useNavigate()
   const { prefs, update } = usePreferences()
   const { user } = useAuth()
@@ -344,7 +364,9 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
     [book.id, isOwnedLibraryBook],
   )
   const activeBook = liveBook ?? book
-  const fmtMeta = formatBadgeMeta(bookFormat(activeBook))
+  const activeFormat = bookFormat(activeBook)
+  const fmtMeta = formatBadgeMeta(activeFormat)
+  const isConvertibleText = activeFormat === 'txt' || activeFormat === 'md'
   const totalSections = Math.max(1, foliateBook.sections?.length ?? 1)
   const isFixedLayout = foliateBook.rendition?.layout === 'pre-paginated'
 
@@ -409,6 +431,12 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
     text: string
   } | null>(null)
   const [footnotePopup, setFootnotePopup] = useState<{ title: string; html: string } | null>(null)
+  const [dictLookup, setDictLookup] = useState<{ word: string; context: string; page: number } | null>(null)
+  const [quoteCardTarget, setQuoteCardTarget] = useState<{ text: string; note?: string; page: number } | null>(null)
+  const [rsvpOpen, setRsvpOpen] = useState(false)
+  const [rsvpText, setRsvpText] = useState('')
+  const [replaceRulesOpen, setReplaceRulesOpen] = useState(false)
+  const [autoScrollPlaying, setAutoScrollPlaying] = useState(true)
 
   const [searchQuery, setSearchQuery] = useState('')
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
@@ -429,10 +457,12 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
 
   const translatedPagesRef = useRef<Map<number, TranslatedPage>>(translation.translatedPages)
   const translationDisplayRef = useRef<TranslationDisplayMode>(translation.displayMode)
+  const bionicRef = useRef(prefs.bionicReading)
   useEffect(() => {
     translatedPagesRef.current = translation.translatedPages
     translationDisplayRef.current = translation.displayMode
-  }, [translation.displayMode, translation.translatedPages])
+    bionicRef.current = prefs.bionicReading
+  }, [prefs.bionicReading, translation.displayMode, translation.translatedPages])
 
   const immersive = isCompact || prefs.focusMode
   const immersiveRef = useRef(immersive)
@@ -595,6 +625,49 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
     if (ready) applyRendererLayout()
   }, [ready, applyRendererLayout])
 
+  // Re-apply Bionic Reading cleanly whenever toggled or new documents load.
+  useEffect(() => {
+    if (!ready) return
+    for (const [idx, doc] of Array.from(loadedDocsRef.current.entries())) {
+      if (!doc.defaultView || !doc.body?.isConnected) {
+        loadedDocsRef.current.delete(idx)
+        continue
+      }
+      applyBionicToDocument(doc, prefs.bionicReading)
+    }
+  }, [prefs.bionicReading, ready])
+
+  // Auto-scroll when scrolled flow mode and autoScrollSpeed > 0.
+  useEffect(() => {
+    if (!ready || flowMode !== 'scrolled' || prefs.autoScrollSpeed <= 0 || !autoScrollPlaying) return
+    const renderer = viewRef.current?.renderer
+    if (!renderer) return
+    let raf = 0
+    let last = performance.now()
+    const pxPerSec = 38 * prefs.autoScrollSpeed
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000)
+      last = now
+      const scrollEl =
+        (renderer.shadowRoot?.querySelector('[part="filter"], div[style*="overflow"], main') as HTMLElement | null) ??
+        renderer
+      if (scrollEl && typeof scrollEl.scrollTop === 'number') {
+        scrollEl.scrollTop += pxPerSec * dt
+      }
+      raf = window.requestAnimationFrame(step)
+    }
+    raf = window.requestAnimationFrame(step)
+    const pauseOnUser = () => setAutoScrollPlaying(false)
+    const hostEl = hostRef.current
+    hostEl?.addEventListener('wheel', pauseOnUser, { passive: true })
+    hostEl?.addEventListener('touchstart', pauseOnUser, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(raf)
+      hostEl?.removeEventListener('wheel', pauseOnUser)
+      hostEl?.removeEventListener('touchstart', pauseOnUser)
+    }
+  }, [autoScrollPlaying, flowMode, prefs.autoScrollSpeed, ready])
+
   // Re-apply live AI translation overlays whenever translation rows or display mode changes.
   useEffect(() => {
     if (!ready) return
@@ -740,6 +813,9 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
             translatedPagesRef.current.get(index + 1),
             translationDisplayRef.current,
           )
+        }
+        if (bionicRef.current) {
+          applyBionicToDocument(doc, true)
         }
 
         // Handle text selection inside the chapter iframe.
@@ -1279,6 +1355,22 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
   const showTranslationBanner =
     Boolean(translation.job) || translation.translatedCount > 0
 
+  const handleOpenRsvp = useCallback(async () => {
+    const text = await getSectionText(currentSection)
+    if (!text.trim()) {
+      toast.info('Phần hiện tại chưa có đủ văn bản để phát RSVP.')
+      return
+    }
+    setRsvpText(text)
+    setRsvpOpen(true)
+  }, [currentSection, getSectionText])
+
+  const handleExportBookNotes = useCallback(() => {
+    const md = exportBookNotesMarkdown(activeBook, highlightList, bookmarkList)
+    downloadTextFile(`${slugifyFilename(activeBook.title)}-notes.md`, md, 'text/markdown;charset=utf-8')
+    toast.success('Đã xuất ghi chú chuẩn Obsidian (.md)')
+  }, [activeBook, bookmarkList, highlightList])
+
   const moreOptions: DropdownOption[] = [
     ...(!isFixedLayout
       ? [
@@ -1303,11 +1395,25 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
         ]
       : []),
     {
+      label: 'Đọc nhanh RSVP',
+      icon: <Zap size={14} />,
+      onSelect: () => void handleOpenRsvp(),
+      separatorBefore: !isFixedLayout,
+    },
+    ...(isConvertibleText
+      ? [
+          {
+            label: 'Quy tắc thay thế Convert',
+            icon: <Wand2 size={14} />,
+            onSelect: () => setReplaceRulesOpen(true),
+          },
+        ]
+      : []),
+    {
       label: readAloudActive ? 'Dừng đọc to (T)' : 'Đọc to (T)',
       icon: <Volume2 size={14} />,
       checked: readAloudActive,
       onSelect: () => void handleOpenTts(),
-      separatorBefore: !isFixedLayout,
     },
     {
       label: prefs.focusMode ? 'Thoát đọc tối giản (Z)' : 'Chế độ đọc tối giản (Z)',
@@ -1327,11 +1433,26 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
     },
     ...(isOwnedLibraryBook
       ? [
+          ...(!embedded
+            ? [
+                {
+                  label: 'Đọc song song (2 sách)',
+                  icon: <Columns2 size={14} />,
+                  onSelect: () => navigate(`/parallel?left=${book.id}`),
+                  separatorBefore: true,
+                },
+              ]
+            : []),
+          {
+            label: 'Xuất ghi chú (.md)',
+            icon: <Download size={14} />,
+            onSelect: handleExportBookNotes,
+            separatorBefore: embedded,
+          },
           {
             label: 'Chia sẻ link rút gọn',
             icon: <Share2 size={14} />,
             onSelect: () => setShareOpen(true),
-            separatorBefore: true,
           },
         ]
       : []),
@@ -1353,7 +1474,10 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
 
   return (
     <div
-      className="reader-shell relative flex h-dvh flex-col overflow-hidden select-none"
+      className={cn(
+        'reader-shell relative flex flex-col overflow-hidden select-none',
+        embedded ? 'h-full' : 'h-dvh',
+      )}
       data-reader-theme={prefs.readerTheme}
       data-tone={themeMeta.tone}
       data-focus={prefs.focusMode ? 'true' : 'false'}
@@ -1368,14 +1492,16 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
           immersive && !showChrome && 'pointer-events-none -translate-y-[110%] opacity-0',
         )}
       >
-        <Link
-          to="/"
-          className="reader-btn h-10 w-10 shrink-0"
-          title="Quay lại thư viện"
-          aria-label="Quay lại thư viện"
-        >
-          <ArrowLeft size={19} />
-        </Link>
+        {!embedded && (
+          <Link
+            to="/"
+            className="reader-btn h-10 w-10 shrink-0"
+            title="Quay lại thư viện"
+            aria-label="Quay lại thư viện"
+          >
+            <ArrowLeft size={19} />
+          </Link>
+        )}
 
         <IconButton
           className="reader-btn hidden h-9 w-9 shrink-0 md:inline-flex"
@@ -1964,6 +2090,21 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
 
             {panelTab === 'notes' && (
               <div className="space-y-2.5">
+                {(highlightList.length > 0 || bookmarkList.length > 0) && (
+                  <div className="flex items-center justify-between gap-2 pb-1">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider reader-muted">
+                      {highlightList.length} ghi chú
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleExportBookNotes}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--reader-line)] bg-[var(--reader-panel-solid)] px-2.5 py-1 text-[10.5px] font-medium hover:border-accent/40 hover:text-accent-text"
+                    >
+                      <Download size={11} />
+                      Xuất .md (Obsidian)
+                    </button>
+                  </div>
+                )}
                 {highlightList.length === 0 ? (
                   <p className="py-6 text-center text-[11.5px] reader-muted">
                     Bôi đen bất kỳ đoạn văn nào trong sách để tô sáng, ghi chú hoặc hỏi AI.
@@ -2002,6 +2143,17 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
                         )}
                       </button>
                       <div className="mt-2 flex justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<Quote size={11} />}
+                          onClick={() =>
+                            setQuoteCardTarget({ text: h.text, note: h.note, page: h.page })
+                          }
+                          className="h-7 px-2 text-[10.5px]"
+                        >
+                          Thẻ ảnh
+                        </Button>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -2123,6 +2275,21 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
           onCopy={() => {
             void copyText(selectionState.text)
             toast.success('Đã sao chép đoạn chọn')
+            setSelectionState(null)
+          }}
+          onLookup={() => {
+            setDictLookup({
+              word: selectionState.text,
+              context: selectionState.text,
+              page: selectionState.sectionIndex + 1,
+            })
+            setSelectionState(null)
+          }}
+          onQuoteCard={() => {
+            setQuoteCardTarget({
+              text: selectionState.text,
+              page: selectionState.sectionIndex + 1,
+            })
             setSelectionState(null)
           }}
           onTranslate={() => {
@@ -2320,6 +2487,75 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
               checked={prefs.focusMode}
               onChange={toggleFocus}
             />
+
+            <EbookSettingToggle
+              title="Đọc nhanh Bionic Reading"
+              hint="Tô đậm phần đầu từ (hỗ trợ chuẩn tiếng Việt) giúp mắt lướt nhanh."
+              checked={prefs.bionicReading}
+              onChange={() => update({ bionicReading: !prefs.bionicReading })}
+            />
+
+            <EbookSettingToggle
+              title="Thước kẻ dòng đọc"
+              hint="Làm nổi bật vùng dòng đang đọc, hạn chế mỏi mắt khi nhảy dòng."
+              checked={prefs.readingRuler}
+              onChange={() => update({ readingRuler: !prefs.readingRuler })}
+            />
+
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface-2/50 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <p className="text-[12px] font-semibold text-ink">Tự động cuộn (Cuộn dọc)</p>
+                <p className="text-[10.5px] text-muted">Cuộn mượt rảnh tay khi bật chế độ Cuộn dọc.</p>
+              </div>
+              <div className="flex gap-1">
+                {[0, 1, 2, 3].map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => {
+                      update({ autoScrollSpeed: spd })
+                      if (spd > 0 && flowMode !== 'scrolled') updateFlowMode('scrolled')
+                      setAutoScrollPlaying(spd > 0)
+                    }}
+                    className={cn(
+                      'rounded-full border px-2 py-1 text-[10.5px] font-semibold',
+                      prefs.autoScrollSpeed === spd
+                        ? 'border-accent bg-accent-soft text-accent-text'
+                        : 'border-line bg-surface text-muted',
+                    )}
+                  >
+                    {spd === 0 ? 'Tắt' : `${spd}×`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Zap size={13} />}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  void handleOpenRsvp()
+                }}
+              >
+                Mở đọc nhanh RSVP
+              </Button>
+              {isConvertibleText && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Wand2 size={13} />}
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    setReplaceRulesOpen(true)
+                  }}
+                >
+                  Quy tắc Convert TXT
+                </Button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2532,6 +2768,58 @@ export function EbookReader({ book, foliateBook }: EbookReaderProps) {
       />
 
       <ShareBookModal book={shareOpen ? activeBook : null} onClose={() => setShareOpen(false)} />
+
+      <ReadingRulerOverlay enabled={prefs.readingRuler} />
+
+      {flowMode === 'scrolled' && (
+        <AutoScrollFloatingBar
+          speed={prefs.autoScrollSpeed}
+          playing={autoScrollPlaying}
+          mobileDockVisible={isCompact && showChrome}
+          onTogglePlaying={() => setAutoScrollPlaying((p) => !p)}
+          onCycleSpeed={() =>
+            update({ autoScrollSpeed: prefs.autoScrollSpeed >= 3 ? 1 : prefs.autoScrollSpeed + 1 })
+          }
+          onClose={() => update({ autoScrollSpeed: 0 })}
+        />
+      )}
+
+      <DictionaryModal
+        open={Boolean(dictLookup)}
+        word={dictLookup?.word ?? ''}
+        context={dictLookup?.context ?? ''}
+        bookId={book.id}
+        bookTitle={activeBook.title}
+        page={dictLookup?.page ?? currentSection}
+        onClose={() => setDictLookup(null)}
+      />
+
+      <QuoteCardModal
+        open={Boolean(quoteCardTarget)}
+        quote={quoteCardTarget?.text ?? ''}
+        note={quoteCardTarget?.note}
+        bookTitle={activeBook.title}
+        author={activeBook.author}
+        locationLabel={quoteCardTarget ? `Phần ${quoteCardTarget.page}` : undefined}
+        onClose={() => setQuoteCardTarget(null)}
+      />
+
+      <RsvpSpeedReaderModal
+        open={rsvpOpen}
+        title={`${activeBook.title} · Phần ${currentSection}`}
+        text={rsvpText}
+        onClose={() => setRsvpOpen(false)}
+      />
+
+      <ReplaceRulesModal
+        open={replaceRulesOpen}
+        bookId={book.id}
+        onClose={() => setReplaceRulesOpen(false)}
+        onApplied={() => {
+          toast.success('Đã lưu quy tắc lọc/chuyển chữ Convert — đang áp dụng lại…')
+          onReloadBook?.()
+        }}
+      />
     </div>
   )
 }

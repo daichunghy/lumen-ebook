@@ -273,8 +273,9 @@ const SHORTCUT_LISTS: Record<'pdf' | 'ebook' | 'comic', [string, string][]> = {
     ['Esc', 'Đóng bảng điều khiển / hiện thanh công cụ'],
   ],
   comic: [
-    ['← / →  hoặc  A / D', 'Chuyển trang (tự đảo theo Manga RTL / Comic LTR)'],
-    ['1 / 2 / 3 / 4', 'Đổi chế độ: Đơn / Đôi / Webtoon / Lưới'],
+    ['← / →  hoặc  A / D', 'Chuyển trang / khung tranh (tự đảo theo RTL / LTR)'],
+    ['1 / 2 / 3 / 4 / 5', 'Đơn / Đôi / Webtoon / Lưới / Khung tranh'],
+    ['M', 'Bật / tắt kính lúp phóng đại chi tiết'],
     ['Shift + D', 'Đổi chiều đọc Manga (RTL) ↔ Comic (LTR)'],
     ['O', 'Tách riêng trang bìa khi xem 2 trang'],
     ['+ / - / 0', 'Phóng to / Thu nhỏ / Đặt lại 100%'],

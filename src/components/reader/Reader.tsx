@@ -17,6 +17,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   CornerUpLeft,
   Download,
   Focus,
@@ -27,16 +28,25 @@ import {
   Minimize2,
   MoreHorizontal,
   RotateCw,
+  ScanText,
   Search,
   Share2,
   Sparkles,
   Type,
   Volume2,
+  Zap,
 } from 'lucide-react'
 import { ShareBookModal } from '@/components/cloud/ShareBookModal'
+import { DictionaryModal } from '@/components/reader/DictionaryModal'
 import { PagedView } from '@/components/reader/PagedView'
 import { nextPage, previousPage } from '@/components/reader/paging'
+import { QuoteCardModal } from '@/components/reader/QuoteCardModal'
 import { MobileReaderDock, UnifiedTtsBar } from '@/components/reader/ReaderChrome'
+import {
+  AutoScrollFloatingBar,
+  ReadingRulerOverlay,
+  RsvpSpeedReaderModal,
+} from '@/components/reader/ReadingTools'
 import { ReflowView } from '@/components/reader/ReflowView'
 import { ScrollView, type ViewHandle } from '@/components/reader/ScrollView'
 import { ReaderPanel, type ReaderTab } from '@/components/reader/ReaderPanel'
@@ -124,6 +134,7 @@ function eveningWarmth() {
 interface ReaderProps {
   book: Book
   doc: PDFDocumentProxy
+  embedded?: boolean
 }
 
 type HighlightRegistry = {
@@ -133,7 +144,7 @@ type HighlightRegistry = {
 
 type HighlightConstructor = new (...ranges: Range[]) => { add: (range: Range) => void }
 
-export function Reader({ book, doc }: ReaderProps) {
+export function Reader({ book, doc, embedded = false }: ReaderProps) {
   const navigate = useNavigate()
   const { prefs, update } = usePreferences()
   const { user } = useAuth()
@@ -158,6 +169,17 @@ export function Reader({ book, doc }: ReaderProps) {
     () => db.highlights.where('bookId').equals(book.id).toArray(),
     [book.id],
   )
+  const ocrRecords = useLiveQuery(
+    () => db.ocrPages.where('bookId').equals(book.id).toArray(),
+    [book.id],
+  )
+  const ocrPagesMap = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const rec of ocrRecords ?? []) {
+      map.set(rec.page, rec.text)
+    }
+    return map
+  }, [ocrRecords])
   const bookmarkList = useMemo(
     () => [...(bookmarks ?? [])].sort((a, b) => a.page - b.page || a.createdAt - b.createdAt),
     [bookmarks],
@@ -235,6 +257,13 @@ export function Reader({ book, doc }: ReaderProps) {
     text: string
   } | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
+  const [dictLookup, setDictLookup] = useState<{ word: string; context: string; page: number } | null>(null)
+  const [quoteCardTarget, setQuoteCardTarget] = useState<{ text: string; note?: string; page: number } | null>(null)
+  const [rsvpOpen, setRsvpOpen] = useState(false)
+  const [rsvpText, setRsvpText] = useState('')
+  const [autoScrollPlaying, setAutoScrollPlaying] = useState(true)
+  const [ocrBusyPage, setOcrBusyPage] = useState<number | null>(null)
+  const [ocrProgress, setOcrProgress] = useState(0)
   const [editingHighlight, setEditingHighlight] = useState<Highlight | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'layout' | 'light' | 'voice'>('layout')
@@ -637,20 +666,95 @@ export function Reader({ book, doc }: ReaderProps) {
   const getPageText = useCallback(
     async (pageNumber: number) => {
       const cached = textCache.current.get(pageNumber)
-      if (cached !== undefined) return cached
+      if (cached !== undefined && (cached.trim().length >= 20 || !ocrPagesMap.has(pageNumber))) {
+        return cached
+      }
       const page = await doc.getPage(pageNumber)
       try {
         const furniture = furnitureRef.current ?? (await getFurnitureProfile(doc).catch(() => undefined))
         furnitureRef.current = furniture
-        const text = await extractPageText(doc, page, pageNumber, furniture)
-        textCache.current.set(pageNumber, text)
-        return text
+        const rawText = await extractPageText(doc, page, pageNumber, furniture)
+        const ocrFallback = ocrPagesMap.get(pageNumber) ?? (await db.ocrPages.get(`${book.id}:${pageNumber}`))?.text
+        const finalText = rawText.trim().length < 20 && ocrFallback ? ocrFallback : rawText
+        textCache.current.set(pageNumber, finalText)
+        return finalText
       } finally {
         page.cleanup()
       }
     },
-    [doc],
+    [book.id, doc, ocrPagesMap],
   )
+
+  const handleRunOcrPage = useCallback(
+    async (pageNumber: number, force = false) => {
+      if (ocrBusyPage !== null) return
+      setOcrBusyPage(pageNumber)
+      setOcrProgress(0)
+      try {
+        const { ocrPdfPage } = await import('@/lib/ocrPdf')
+        const record = await ocrPdfPage(doc, book.id, pageNumber, {
+          lang: 'vie+eng',
+          force,
+          onProgress: setOcrProgress,
+        })
+        textCache.current.delete(pageNumber)
+        if (record.text.trim()) {
+          toast.success(`Đã nhận dạng OCR trang ${pageNumber}`)
+        } else {
+          toast.info(`Không phát hiện chữ rõ nét trên trang ${pageNumber}`)
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Không thể chạy OCR trang này.')
+      } finally {
+        setOcrBusyPage(null)
+        setOcrProgress(0)
+      }
+    },
+    [book.id, doc, ocrBusyPage],
+  )
+
+  const handleOpenRsvp = useCallback(async () => {
+    const text = await getPageText(currentPage)
+    if (!text.trim()) {
+      toast.info('Trang này chưa có đủ chữ để phát RSVP (hãy thử OCR nếu là PDF ảnh).')
+      return
+    }
+    setRsvpText(text)
+    setRsvpOpen(true)
+  }, [currentPage, getPageText])
+
+  // Auto-scroll for scroll / reflow PDF modes when autoScrollSpeed > 0.
+  useEffect(() => {
+    if ((viewMode !== 'scroll' && viewMode !== 'reflow') || prefs.autoScrollSpeed <= 0 || !autoScrollPlaying) {
+      return
+    }
+    const root = measureRef.current
+    const scrollEl = root?.querySelector<HTMLElement>('.overflow-y-auto, [data-scroll-root="true"]') ?? null
+    if (!scrollEl) return
+
+    let raf = 0
+    let last = performance.now()
+    const pxPerSec = 38 * prefs.autoScrollSpeed
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000)
+      last = now
+      scrollEl.scrollTop += pxPerSec * dt
+      if (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 2) {
+        setAutoScrollPlaying(false)
+        return
+      }
+      raf = window.requestAnimationFrame(step)
+    }
+    raf = window.requestAnimationFrame(step)
+    const pauseOnUser = () => setAutoScrollPlaying(false)
+    scrollEl.addEventListener('wheel', pauseOnUser, { passive: true })
+    scrollEl.addEventListener('touchstart', pauseOnUser, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(raf)
+      scrollEl.removeEventListener('wheel', pauseOnUser)
+      scrollEl.removeEventListener('touchstart', pauseOnUser)
+    }
+  }, [autoScrollPlaying, measureRef, prefs.autoScrollSpeed, viewMode])
 
   const revealPage = useCallback(
     (page: number) => {
@@ -1413,11 +1517,21 @@ export function Reader({ book, doc }: ReaderProps) {
         ]
       : []),
     {
+      label: ocrBusyPage === currentPage ? `Đang OCR trang ${currentPage} (${ocrProgress}%)…` : 'Nhận dạng chữ OCR trang này',
+      icon: <ScanText size={14} />,
+      onSelect: () => void handleRunOcrPage(currentPage, true),
+      separatorBefore: viewMode === 'reflow',
+    },
+    {
+      label: 'Đọc nhanh RSVP',
+      icon: <Zap size={14} />,
+      onSelect: () => void handleOpenRsvp(),
+    },
+    {
       label: currentBookmark ? 'Bỏ dấu trang' : 'Đánh dấu trang',
       icon: <BookmarkIcon size={14} className={currentBookmark ? 'fill-current' : ''} />,
       onSelect: () => void toggleBookmark(),
       checked: Boolean(currentBookmark),
-      separatorBefore: viewMode === 'reflow',
     },
     {
       label: readAloudActive ? 'Dừng đọc to' : 'Đọc to',
@@ -1443,11 +1557,21 @@ export function Reader({ book, doc }: ReaderProps) {
     },
     ...(isOwnedLibraryBook
       ? [
+          ...(!embedded
+            ? [
+                {
+                  label: 'Đọc song song (2 sách)',
+                  icon: <Columns2 size={14} />,
+                  onSelect: () => navigate(`/parallel?left=${book.id}`),
+                  separatorBefore: true,
+                },
+              ]
+            : []),
           {
             label: 'Chia sẻ link rút gọn',
             icon: <Share2 size={14} />,
             onSelect: () => setShareOpen(true),
-            separatorBefore: true,
+            separatorBefore: embedded,
           },
         ]
       : []),
@@ -1457,11 +1581,15 @@ export function Reader({ book, doc }: ReaderProps) {
       onSelect: () => void handleDownload(),
       separatorBefore: !isOwnedLibraryBook,
     },
-    {
-      label: 'Về thư viện',
-      icon: <ArrowLeft size={14} />,
-      onSelect: () => navigate('/'),
-    },
+    ...(!embedded
+      ? [
+          {
+            label: 'Về thư viện',
+            icon: <ArrowLeft size={14} />,
+            onSelect: () => navigate('/'),
+          },
+        ]
+      : []),
   ]
 
   const shellStyle = {
@@ -1473,7 +1601,10 @@ export function Reader({ book, doc }: ReaderProps) {
 
   return (
     <div
-      className="reader-shell relative flex h-dvh flex-col overflow-hidden"
+      className={cn(
+        'reader-shell relative flex flex-col overflow-hidden',
+        embedded ? 'h-full' : 'h-dvh',
+      )}
       data-reader-theme={prefs.readerTheme}
       data-tone={themeMeta.tone}
       data-focus={prefs.focusMode ? 'true' : 'false'}
@@ -1491,9 +1622,11 @@ export function Reader({ book, doc }: ReaderProps) {
           immersive && !showChrome && 'pointer-events-none -translate-y-[110%] opacity-0',
         )}
       >
-        <Link to="/" aria-label="Về thư viện" className="reader-btn h-10 w-10 shrink-0">
-          <ArrowLeft size={19} />
-        </Link>
+        {!embedded && (
+          <Link to="/" aria-label="Về thư viện" className="reader-btn h-10 w-10 shrink-0">
+            <ArrowLeft size={19} />
+          </Link>
+        )}
 
         <div className="hidden h-9 w-[27px] shrink-0 overflow-hidden rounded-[4px] border border-black/10 shadow-sm sm:block dark:border-white/10">
           <BookCover book={book} compact />
@@ -1693,7 +1826,12 @@ export function Reader({ book, doc }: ReaderProps) {
               leading={prefs.reflowLeading}
               width={Math.min(prefs.reflowWidth, Math.max(220, viewport.width - 32))}
               font={prefs.reflowFont}
+              bionic={prefs.bionicReading}
               highlights={highlightList}
+              ocrPages={ocrPagesMap}
+              ocrBusyPage={ocrBusyPage}
+              ocrProgress={ocrProgress}
+              onRunOcrPage={(p) => void handleRunOcrPage(p)}
               topInset={insets.top}
               translatedPages={translation.translatedPages}
               translationDisplay={translation.displayMode}
@@ -1874,6 +2012,14 @@ export function Reader({ book, doc }: ReaderProps) {
                 setSelection(null)
               }}
               onCopy={copySelection}
+              onLookup={() => {
+                setDictLookup({ word: selection.text, context: selection.text, page: selection.page })
+                setSelection(null)
+              }}
+              onQuoteCard={() => {
+                setQuoteCardTarget({ text: selection.text, page: selection.page })
+                setSelection(null)
+              }}
               onTranslate={() => {
                 setSelectionAi({ payload: selection, mode: 'translate' })
                 setSelection(null)
@@ -1906,6 +2052,9 @@ export function Reader({ book, doc }: ReaderProps) {
           highlights={highlightList}
           onOpenHighlight={(highlight) => setEditingHighlight(highlight)}
           onDeleteHighlight={(highlight) => void deleteHighlight(highlight)}
+          onQuoteCard={(highlight) =>
+            setQuoteCardTarget({ text: highlight.text, note: highlight.note, page: highlight.page })
+          }
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
           onSearch={() => void runSearch()}
@@ -1990,6 +2139,22 @@ export function Reader({ book, doc }: ReaderProps) {
           setSettingsOpen(false)
           window.setTimeout(() => setShortcutsOpen(true), 180)
         }}
+        bionicReading={prefs.bionicReading}
+        onBionicReading={(bionicReading) => update({ bionicReading })}
+        readingRuler={prefs.readingRuler}
+        onReadingRuler={(readingRuler) => update({ readingRuler })}
+        autoScrollSpeed={prefs.autoScrollSpeed}
+        onAutoScrollSpeed={(autoScrollSpeed) => {
+          update({ autoScrollSpeed })
+          if (autoScrollSpeed > 0 && viewMode !== 'scroll' && viewMode !== 'reflow') {
+            changeView('scroll')
+          }
+          setAutoScrollPlaying(autoScrollSpeed > 0)
+        }}
+        onOpenRsvp={() => {
+          setSettingsOpen(false)
+          void handleOpenRsvp()
+        }}
       />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <NoteDraftDialog
@@ -2026,6 +2191,48 @@ export function Reader({ book, doc }: ReaderProps) {
           onClose={() => setShareOpen(false)}
         />
       )}
+
+      <ReadingRulerOverlay enabled={prefs.readingRuler} />
+
+      {(viewMode === 'scroll' || viewMode === 'reflow') && (
+        <AutoScrollFloatingBar
+          speed={prefs.autoScrollSpeed}
+          playing={autoScrollPlaying}
+          mobileDockVisible={isCompact && !prefs.focusMode && showChrome}
+          onTogglePlaying={() => setAutoScrollPlaying((p) => !p)}
+          onCycleSpeed={() =>
+            update({ autoScrollSpeed: prefs.autoScrollSpeed >= 3 ? 1 : prefs.autoScrollSpeed + 1 })
+          }
+          onClose={() => update({ autoScrollSpeed: 0 })}
+        />
+      )}
+
+      <DictionaryModal
+        open={Boolean(dictLookup)}
+        word={dictLookup?.word ?? ''}
+        context={dictLookup?.context ?? ''}
+        bookId={book.id}
+        bookTitle={activeBook.title}
+        page={dictLookup?.page ?? currentPage}
+        onClose={() => setDictLookup(null)}
+      />
+
+      <QuoteCardModal
+        open={Boolean(quoteCardTarget)}
+        quote={quoteCardTarget?.text ?? ''}
+        note={quoteCardTarget?.note}
+        bookTitle={activeBook.title}
+        author={activeBook.author}
+        locationLabel={quoteCardTarget ? `Trang ${quoteCardTarget.page}` : undefined}
+        onClose={() => setQuoteCardTarget(null)}
+      />
+
+      <RsvpSpeedReaderModal
+        open={rsvpOpen}
+        title={`${activeBook.title} · Trang ${currentPage}`}
+        text={rsvpText}
+        onClose={() => setRsvpOpen(false)}
+      />
     </div>
   )
 }

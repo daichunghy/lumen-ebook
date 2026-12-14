@@ -340,6 +340,8 @@ export interface ComicArchiveDocument {
   pages: ComicPageEntry[]
   metadata: ParsedComicMetadata | null
   toc: TocItem[]
+  /** Optional raw `.mokuro` JSON sidecar bundled inside a CBZ archive. */
+  mokuroJson?: string | null
   loadPageBlob: (index: number) => Promise<Blob>
   getPageUrl: (index: number) => Promise<string>
   preloadAround: (index: number, radiusBefore?: number, radiusAfter?: number) => void
@@ -395,6 +397,7 @@ function createCachedComicDoc(params: {
   container: ArchiveContainerKind
   pages: ComicPageEntry[]
   metadata: ParsedComicMetadata | null
+  mokuroJson?: string | null
   loadRawBlob: (index: number) => Promise<Blob>
   onDestroy?: () => void
 }): ComicArchiveDocument {
@@ -458,6 +461,7 @@ function createCachedComicDoc(params: {
     pages: params.pages,
     metadata: params.metadata,
     toc: buildComicToc(params.pages.map((p) => p.name)),
+    mokuroJson: params.mokuroJson ?? null,
     loadPageBlob: params.loadRawBlob,
     getPageUrl,
     preloadAround,
@@ -501,7 +505,18 @@ async function openZipComic(blob: Blob, fileName: string): Promise<ComicArchiveD
     cbiMeta = parseComicBookInfoComment(commentText, fileName)
   }
 
+  let mokuroJson: string | null = null
+  const mokuroEntry = entries.find(
+    (e) => !e.directory && e.filename.toLowerCase().endsWith('.mokuro'),
+  )
+  if (mokuroEntry && !mokuroEntry.directory && 'getData' in mokuroEntry && mokuroEntry.getData) {
+    mokuroJson = await mokuroEntry.getData(new TextWriter()).catch(() => null)
+  }
+
   const metadata = mergeComicMetadata(cbiMeta, xmlMeta, fileName)
+  if (metadata && mokuroJson) {
+    metadata.comicMeta.hasMokuro = true
+  }
   const pages: ComicPageEntry[] = pageNames.map((name, index) => ({
     index,
     name,
@@ -513,6 +528,7 @@ async function openZipComic(blob: Blob, fileName: string): Promise<ComicArchiveD
     container: 'zip',
     pages,
     metadata,
+    mokuroJson,
     loadRawBlob: async (index) => {
       const page = pages[index]
       const entry = entryMap.get(page.name)
@@ -752,12 +768,20 @@ export async function openComicArchive(
   password?: string,
 ): Promise<ComicArchiveDocument> {
   const container = await sniffArchiveContainer(blob)
+  if (container === 'djvu') {
+    const { openDjVuArchive } = await import('@/lib/djvu')
+    return openDjVuArchive(blob, fileName)
+  }
   if (container === 'zip') return openZipComic(blob, fileName)
   if (container === 'rar') return openRarComic(blob, fileName, password)
   if (container === 'tar') return openTarComic(blob, fileName)
   if (container === '7z') return openSevenZipComic(blob, fileName, password)
 
   const lower = fileName.toLowerCase()
+  if (lower.endsWith('.djvu') || lower.endsWith('.djv')) {
+    const { openDjVuArchive } = await import('@/lib/djvu')
+    return openDjVuArchive(blob, fileName)
+  }
   if (lower.endsWith('.cbr')) return openRarComic(blob, fileName, password)
   if (lower.endsWith('.cb7')) return openSevenZipComic(blob, fileName, password)
   if (lower.endsWith('.cbt')) return openTarComic(blob, fileName)
@@ -786,6 +810,10 @@ export async function extractComicInfo(
   detectedFormat: BookFormat,
   password?: string,
 ): Promise<ExtractedComicInfo> {
+  if (detectedFormat === 'djvu') {
+    const { extractDjVuInfo } = await import('@/lib/djvu')
+    return extractDjVuInfo(file)
+  }
   const doc = await openComicArchive(file, file.name, password)
   try {
     const meta = doc.metadata

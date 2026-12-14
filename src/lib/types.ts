@@ -9,10 +9,15 @@ export type BookFormat =
   | 'azw3'
   | 'azw'
   | 'fb2'
+  | 'txt'
+  | 'md'
+  | 'docx'
+  | 'html'
   | 'cbz'
   | 'cbr'
   | 'cbt'
   | 'cb7'
+  | 'djvu'
 
 export type BookCategory = 'pdf' | 'ebook' | 'comic'
 
@@ -24,6 +29,8 @@ export interface ComicBookMeta {
   doublePages?: number[]
   /** 0-based index of FrontCover from ComicInfo.xml (defaults to 0). */
   frontCoverIndex?: number
+  /** True when the archive bundles a .mokuro OCR overlay JSON file. */
+  hasMokuro?: boolean
 }
 
 export interface ReadingProgress {
@@ -303,4 +310,82 @@ export interface AiModelProfile {
   /** 1 when currently selected as active model for this account. */
   isDefault: number
   updatedAt: number
+}
+
+export interface VocabCard {
+  id: string
+  ownerId: string
+  bookId: string | null
+  bookTitle: string
+  page: number | null
+  word: string
+  phonetic?: string
+  meaning: string
+  context: string
+  tags: string[]
+  /** FSRS card state (0=New, 1=Learning, 2=Review, 3=Relearning). */
+  state: number
+  due: number
+  stability: number
+  difficulty: number
+  elapsedDays: number
+  scheduledDays: number
+  reps: number
+  lapses: number
+  lastReview?: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface OfflineDictionaryRecord {
+  id: string
+  name: string
+  lang: string
+  wordCount: number
+  ifoText: string
+  idxBuffer: ArrayBuffer
+  dictBlob: Blob
+  isDictDz: boolean
+  createdAt: number
+}
+
+export interface OcrPageRecord {
+  /** Composite key `${bookId}:${page}` */
+  id: string
+  bookId: string
+  page: number
+  lang: string
+  text: string
+  updatedAt: number
+}
+
+export interface XrayCacheRecord {
+  /** Composite key `${bookId}:${kind}` */
+  id: string
+  bookId: string
+  kind: 'xray' | 'mindmap'
+  upToPage: number
+  dataJson: string
+  updatedAt: number
+}
+
+export interface TextReplaceRule {
+  id: string
+  /** Book ID or `'*'` for global convert rules. */
+  bookId: string
+  name: string
+  pattern: string
+  replacement: string
+  isRegex: boolean
+  enabled: boolean
+  order: number
+}
+
+export interface OpdsCatalogRecord {
+  id: string
+  name: string
+  url: string
+  username?: string
+  password?: string
+  createdAt: number
 }

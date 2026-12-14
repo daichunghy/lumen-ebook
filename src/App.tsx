@@ -23,6 +23,15 @@ const SharedBookPage = lazy(() =>
 const StatsPage = lazy(() =>
   import('@/pages/StatsPage').then((m) => ({ default: m.StatsPage })),
 )
+const VocabPage = lazy(() =>
+  import('@/pages/VocabPage').then((m) => ({ default: m.VocabPage })),
+)
+const OpdsPage = lazy(() =>
+  import('@/pages/OpdsPage').then((m) => ({ default: m.OpdsPage })),
+)
+const ParallelReaderPage = lazy(() =>
+  import('@/pages/ParallelReaderPage').then((m) => ({ default: m.ParallelReaderPage })),
+)
 
 function RouteFallback() {
   return (
@@ -67,10 +76,13 @@ export default function App() {
                 <Routes>
                   <Route element={<AppShell />}>
                     <Route index element={<LibraryPage />} />
+                    <Route path="vocab" element={<VocabPage />} />
+                    <Route path="opds" element={<OpdsPage />} />
                     <Route path="stats" element={<StatsPage />} />
                     <Route path="settings" element={<SettingsPage />} />
                   </Route>
                   <Route path="/read/:bookId" element={<ReaderPage />} />
+                  <Route path="/parallel" element={<ParallelReaderPage />} />
                   <Route path="/s/:code" element={<SharedBookPage />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>

@@ -5,7 +5,9 @@ import {
   CloudAlert,
   CloudDownload,
   CloudUpload,
+  Columns2,
   Download,
+  FileText,
   Heart,
   Link2,
   MoreHorizontal,
@@ -25,6 +27,8 @@ export interface BookActionProps {
   onOpen: (book: Book) => void
   onToggleFavorite: (book: Book) => void
   onRename: (book: Book) => void
+  onParallel?: (book: Book) => void
+  onExportNotes?: (book: Book) => void
   onUploadCloud?: (book: Book) => void
   onShare?: (book: Book) => void
   onDownload: (book: Book) => void
@@ -38,6 +42,15 @@ function buildMenuOptions(book: Book, actions: BookActionProps): DropdownOption[
       icon: <BookOpen size={14} />,
       onSelect: () => actions.onOpen(book),
     },
+    ...(actions.onParallel
+      ? [
+          {
+            label: 'Đọc song song (2 sách)',
+            icon: <Columns2 size={14} />,
+            onSelect: () => actions.onParallel?.(book),
+          },
+        ]
+      : []),
     {
       label: book.favorite ? 'Bỏ yêu thích' : 'Yêu thích',
       icon: <Heart size={14} className={book.favorite ? 'fill-current text-rose-500' : undefined} />,
@@ -48,6 +61,15 @@ function buildMenuOptions(book: Book, actions: BookActionProps): DropdownOption[
       icon: <Pencil size={14} />,
       onSelect: () => actions.onRename(book),
     },
+    ...(actions.onExportNotes
+      ? [
+          {
+            label: 'Xuất ghi chú (.md)',
+            icon: <FileText size={14} />,
+            onSelect: () => actions.onExportNotes?.(book),
+          },
+        ]
+      : []),
   ]
 
   if (actions.onUploadCloud && book.cloudStatus !== 'synced' && book.cloudStatus !== 'cloud-only') {

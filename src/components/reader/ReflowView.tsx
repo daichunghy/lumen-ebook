@@ -9,7 +9,8 @@ import {
   useState,
 } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { AlertTriangle, Languages, Pause, Play, Sparkles, Square, Trash2 } from 'lucide-react'
+import { AlertTriangle, Languages, Pause, Play, RefreshCw, ScanText, Sparkles, Square, Trash2 } from 'lucide-react'
+import { BionicText } from '@/components/reader/ReadingTools'
 import type { ViewHandle } from '@/components/reader/ScrollView'
 import type { TranslationDisplayMode, TranslationJobState } from '@/lib/aiTranslator'
 import { RENDER_PRIORITY, schedulePdfTask } from '@/lib/pdfScheduler'
@@ -26,7 +27,12 @@ interface ReflowViewProps {
   leading: number
   width: number
   font: 'sans' | 'serif'
+  bionic?: boolean
   highlights: Highlight[]
+  ocrPages?: Map<number, string>
+  ocrBusyPage?: number | null
+  ocrProgress?: number
+  onRunOcrPage?: (page: number) => void
   /** Height of the floating header that overlaps the text surface. */
   topInset?: number
   /** Translated or AI-transformed pages keyed by 1-based page number. */
@@ -76,7 +82,12 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
     leading,
     width,
     font,
+    bionic = false,
     highlights,
+    ocrPages,
+    ocrBusyPage = null,
+    ocrProgress = 0,
+    onRunOcrPage,
     topInset = 0,
     translatedPages,
     translationDisplay = 'original',
@@ -582,10 +593,10 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
                         const pair = translated.blocks[index]
                         return (
                           <div key={index} className="reflow-bilingual-pair">
-                            <div className="reflow-bilingual-orig">{renderReflowBlock(block, `o-${index}`)}</div>
+                            <div className="reflow-bilingual-orig">{renderReflowBlock(block, `o-${index}`, bionic)}</div>
                             {pair && (
                               <div className="reflow-bilingual-trans">
-                                {renderReflowBlock(pair, `t-${index}`)}
+                                {renderReflowBlock(pair, `t-${index}`, bionic)}
                               </div>
                             )}
                           </div>
@@ -593,7 +604,7 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
                       })
                     ) : (
                       (useTranslated && translated ? translated.blocks : data.blocks).map(
-                        (block, index) => renderReflowBlock(block, index),
+                        (block, index) => renderReflowBlock(block, index, bionic),
                       )
                     )
                   ) : !data.hasImage ? (
@@ -603,11 +614,57 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
                         Xem trang gốc
                       </button>
                     </div>
+                  ) : ocrPages?.get(pageNumber) ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--reader-line)] bg-[var(--reader-hover)]/45 px-3 py-1.5 text-[11px] reader-muted">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-accent-text">
+                          <ScanText size={13} />
+                          Đã nhận dạng chữ (OCR)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {onRunOcrPage && (
+                            <button
+                              type="button"
+                              onClick={() => onRunOcrPage(pageNumber)}
+                              disabled={ocrBusyPage === pageNumber}
+                              className="inline-flex items-center gap-1 hover:underline"
+                            >
+                              <RefreshCw size={11} className={ocrBusyPage === pageNumber ? 'animate-spin' : ''} />
+                              Chạy lại OCR
+                            </button>
+                          )}
+                          <button type="button" onClick={() => onOpenPageView(pageNumber)} className="hover:underline">
+                            Xem trang gốc
+                          </button>
+                        </div>
+                      </div>
+                      {(ocrPages.get(pageNumber) ?? '')
+                        .split(/\n{2,}/)
+                        .filter(Boolean)
+                        .map((para, idx) => (
+                          <p key={idx} className="reflow-paragraph">
+                            {bionic ? <BionicText text={para} /> : para}
+                          </p>
+                        ))}
+                    </div>
                   ) : scans[pageNumber] ? (
                     <figure className="reflow-scan">
                       <img src={scans[pageNumber]} alt={`Trang ${pageNumber}`} loading="lazy" />
-                      <figcaption>
-                        Trang {pageNumber} là trang ảnh.{' '}
+                      <figcaption className="flex flex-wrap items-center justify-center gap-2">
+                        <span>Trang {pageNumber} là trang ảnh.</span>
+                        {onRunOcrPage && (
+                          <button
+                            type="button"
+                            onClick={() => onRunOcrPage(pageNumber)}
+                            disabled={ocrBusyPage === pageNumber}
+                            className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                          >
+                            <ScanText size={11} />
+                            {ocrBusyPage === pageNumber
+                              ? `Đang OCR (${ocrProgress}%)…`
+                              : 'Nhận dạng chữ OCR'}
+                          </button>
+                        )}
                         <button type="button" onClick={() => onOpenPageView(pageNumber)}>
                           Xem trang gốc
                         </button>
@@ -617,9 +674,22 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
                     <div className="reflow-empty">
                       <AlertTriangle size={16} />
                       <p>Trang {pageNumber} không có lớp văn bản — đây là trang ảnh quét.</p>
-                      <button type="button" onClick={() => onOpenPageView(pageNumber)}>
-                        Xem dạng trang gốc
-                      </button>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        {onRunOcrPage && (
+                          <button
+                            type="button"
+                            onClick={() => onRunOcrPage(pageNumber)}
+                            disabled={ocrBusyPage === pageNumber}
+                          >
+                            {ocrBusyPage === pageNumber
+                              ? `Đang nhận dạng (${ocrProgress}%)…`
+                              : 'Nhận dạng chữ (OCR Việt + Anh)'}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => onOpenPageView(pageNumber)}>
+                          Xem dạng trang gốc
+                        </button>
+                      </div>
                     </div>
                   )
                 ) : loading ? (
@@ -643,12 +713,17 @@ export const ReflowView = forwardRef<ViewHandle, ReflowViewProps>(function Reflo
   )
 })
 
-function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | number) {
+function renderReflowBlock(
+  block: ReflowBlock | TranslatedBlock,
+  key: string | number,
+  bionic = false,
+) {
+  const renderText = (text: string) => (bionic ? <BionicText text={text} /> : text)
   if (block.type === 'heading') {
     const Tag = `h${Math.min(3, block.level ?? 2)}` as 'h1' | 'h2' | 'h3'
     return (
       <Tag key={key} className="reflow-heading" data-level={block.level ?? 2}>
-        {block.text}
+        {renderText(block.text)}
       </Tag>
     )
   }
@@ -656,14 +731,14 @@ function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | n
     return (
       <p key={key} className="reflow-list">
         <span className="reflow-bullet" aria-hidden="true" />
-        {block.text}
+        {renderText(block.text)}
       </p>
     )
   }
   if (block.type === 'quote') {
     return (
       <blockquote key={key} className="reflow-quote">
-        {block.text}
+        {renderText(block.text)}
       </blockquote>
     )
   }
@@ -671,7 +746,7 @@ function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | n
     return (
       <div key={key} className="reflow-verse">
         {block.text.split('\n').map((line, lineIndex) => (
-          <p key={lineIndex}>{line}</p>
+          <p key={lineIndex}>{renderText(line)}</p>
         ))}
       </div>
     )
@@ -679,7 +754,7 @@ function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | n
   if (block.type === 'caption') {
     return (
       <p key={key} className="reflow-caption">
-        {block.text}
+        {renderText(block.text)}
       </p>
     )
   }
@@ -688,7 +763,7 @@ function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | n
       <div key={key} className="reflow-table" role="table">
         {block.text.split('\n').map((row, rowIndex) => (
           <p key={rowIndex} role="row">
-            {row}
+            {renderText(row)}
           </p>
         ))}
       </div>
@@ -697,13 +772,13 @@ function renderReflowBlock(block: ReflowBlock | TranslatedBlock, key: string | n
   if (block.type === 'figure') {
     return (
       <p key={key} className="reflow-figure">
-        {block.text}
+        {renderText(block.text)}
       </p>
     )
   }
   return (
     <p key={key} className="reflow-paragraph">
-      {block.text}
+      {renderText(block.text)}
     </p>
   )
 }

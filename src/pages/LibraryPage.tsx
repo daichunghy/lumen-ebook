@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Clock,
   CloudUpload,
+  Globe,
   Grid2X2,
   Hash,
   Heart,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react'
 import { ShareBookModal } from '@/components/cloud/ShareBookModal'
+import { WebClipperModal } from '@/components/library/WebClipperModal'
 import { BookCard, BookListRow } from '@/components/library/BookCard'
 import { ContinueHero, WelcomeHero } from '@/components/library/ContinueHero'
 import { Button } from '@/components/ui/Button'
@@ -52,6 +54,7 @@ import {
 } from '@/lib/db'
 import { firebaseErrorMessage } from '@/lib/firebase'
 import { bookCategory, SUPPORTED_FILE_ACCEPT } from '@/lib/formats'
+import { downloadTextFile, exportBookNotesMarkdown, slugifyFilename } from '@/lib/exportNotes'
 import { useImporter } from '@/lib/importerContext'
 import { renameBook } from '@/lib/library'
 import { usePreferences, type SortMode } from '@/lib/preferencesContext'
@@ -111,6 +114,7 @@ export function LibraryPage() {
   const [deleteTarget, setDeleteTarget] = useState<Book | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [migrating, setMigrating] = useState(false)
+  const [clipperOpen, setClipperOpen] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -284,6 +288,17 @@ export function LibraryPage() {
     onOpen: handleOpen,
     onToggleFavorite: (book: Book) => void handleFavorite(book),
     onRename: (book: Book) => setEditingBook(book),
+    onParallel: (book: Book) => navigate(`/parallel?left=${book.id}`),
+    onExportNotes: (book: Book) => {
+      void Promise.all([
+        db.highlights.where('bookId').equals(book.id).toArray(),
+        db.bookmarks.where('bookId').equals(book.id).toArray(),
+      ]).then(([hl, bm]) => {
+        const md = exportBookNotesMarkdown(book, hl, bm)
+        downloadTextFile(`${slugifyFilename(book.title)}-notes.md`, md, 'text/markdown;charset=utf-8')
+        toast.success(`Đã xuất ghi chú của “${book.title}” (.md)`)
+      })
+    },
     onUploadCloud: (book: Book) => void handleUploadCloud(book),
     onShare: (book: Book) => setSharingBook(book),
     onDownload: (book: Book) => void handleDownload(book),
@@ -460,8 +475,17 @@ export function LibraryPage() {
               value={query}
               onChange={setQuery}
               inputRef={searchRef}
-              className="min-w-0 flex-1 sm:w-[290px] sm:flex-none"
+              className="min-w-0 flex-1 sm:w-[270px] sm:flex-none"
             />
+            <Button
+              variant="secondary"
+              onClick={() => setClipperOpen(true)}
+              icon={<Globe size={15} />}
+              title="Lưu bài báo web hoặc dán truyện chữ"
+              className="h-11 shrink-0 px-3.5 text-[12.5px]"
+            >
+              <span className="hidden lg:inline">Lưu bài web</span>
+            </Button>
             <Button
               onClick={openUploader}
               icon={<Plus size={16} />}
@@ -716,7 +740,7 @@ export function LibraryPage() {
               Thả sách hoặc truyện để thêm vào thư viện
             </p>
             <p className="mt-2 text-center text-xs text-muted">
-              Hỗ trợ PDF · EPUB · Amazon Kindle (AZW3, MOBI, AZW, PRC) · FB2 · Truyện tranh (CBZ, CBR, CBT, CB7)
+              Hỗ trợ PDF · EPUB · Kindle (AZW3, MOBI) · TXT · MD · DOCX · HTML · DJVU · Truyện tranh (CBZ, CBR, CBT, CB7)
             </p>
           </div>
         </div>
@@ -724,6 +748,11 @@ export function LibraryPage() {
 
       <EditBookDialog book={editingBook} onClose={() => setEditingBook(null)} />
       <ShareBookModal book={sharingBook} onClose={() => setSharingBook(null)} />
+      <WebClipperModal
+        open={clipperOpen}
+        onClose={() => setClipperOpen(false)}
+        onImported={(bookId) => navigate(`/read/${bookId}`)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

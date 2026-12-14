@@ -45,6 +45,18 @@ import {
 } from '@/lib/aiConfig'
 import { fetchAvailableModels, testAiConnection } from '@/lib/aiClient'
 import { useAuth } from '@/lib/authContext'
+import { importStarDictFiles, removeStarDict } from '@/lib/dictionary'
+import {
+  loadKosyncConfig,
+  loadWebDavConfig,
+  pullWebDavBackup,
+  pushWebDavBackup,
+  saveKosyncConfig,
+  saveWebDavConfig,
+  syncAllBooksWithKosync,
+  testKosyncAuth,
+  testWebDavConnection,
+} from '@/lib/externalSync'
 import {
   clearLibrary,
   db,
@@ -254,6 +266,8 @@ export function SettingsPage() {
       <div className="mt-6 grid gap-4 lg:mt-8 xl:grid-cols-[1.12fr_0.88fr]">
         <div className="space-y-4">
           <AiSettingsCard />
+          <OfflineDictionaryCard />
+          <ExternalSyncCard ownerId={ownerId} />
 
           <SectionCard
             icon={Palette}
@@ -795,6 +809,240 @@ function endpointHost(url: string) {
   } catch {
     return url
   }
+}
+
+function OfflineDictionaryCard() {
+  const dicts = useLiveQuery(() => db.dictionaries.toArray(), [])
+  const [importing, setImporting] = useState(false)
+
+  const handleImportFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    setImporting(true)
+    try {
+      const rec = await importStarDictFiles(Array.from(files))
+      toast.success(`Đã nạp từ điển “${rec.name}” (${formatNumber(rec.wordCount)} mục từ)`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không thể nạp gói từ điển StarDict.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  return (
+    <SectionCard
+      icon={BookOpen}
+      title="Từ điển Offline (StarDict)"
+      description="Nạp bộ tệp .ifo + .idx + .dict (.dict.dz) để tra từ 100% không cần mạng."
+      delay={40}
+      action={
+        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface-2 px-3 text-[11px] font-medium text-ink transition hover:border-accent/40">
+          <Upload size={12} />
+          {importing ? 'Đang nạp…' : 'Nạp StarDict'}
+          <input
+            type="file"
+            multiple
+            accept=".ifo,.idx,.dict,.dz"
+            disabled={importing}
+            className="hidden"
+            onChange={(e) => {
+              void handleImportFiles(e.currentTarget.files)
+              e.currentTarget.value = ''
+            }}
+          />
+        </label>
+      }
+    >
+      {!dicts || dicts.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-line p-3.5 text-center text-[11.5px] text-muted">
+          Chưa cài bộ từ điển StarDict ngoại tuyến nào. Chọn đồng thời 3 tệp (.ifo, .idx, .dict.dz) cùng một lúc để cài.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {dicts.map((d) => (
+            <div
+              key={d.id}
+              className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/50 px-3 py-2"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-[12px] font-semibold text-ink">{d.name}</p>
+                <p className="text-[10.5px] text-muted">
+                  {formatNumber(d.wordCount)} mục từ · {d.isDictDz ? 'Nén .dict.dz' : 'Thường .dict'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void removeStarDict(d.id).then(() => toast.info(`Đã xoá từ điển “${d.name}”`))
+                }}
+                aria-label={`Xoá ${d.name}`}
+                className="rounded-lg p-1.5 text-muted transition hover:bg-rose-500/10 hover:text-rose-500"
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </SectionCard>
+  )
+}
+
+function ExternalSyncCard({ ownerId }: { ownerId: string }) {
+  const [webdav, setWebdav] = useState(loadWebDavConfig)
+  const [kosync, setKosync] = useState(loadKosyncConfig)
+  const [davBusy, setDavBusy] = useState<string | null>(null)
+  const [koBusy, setKoBusy] = useState<string | null>(null)
+
+  const handleTestDav = async () => {
+    saveWebDavConfig(webdav)
+    setDavBusy('test')
+    try {
+      const res = await testWebDavConnection(webdav)
+      if (res.ok) toast.success(`Kết nối WebDAV thành công (HTTP ${res.status})`)
+      else toast.error(`WebDAV phản hồi HTTP ${res.status}`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Lỗi kết nối WebDAV.')
+    } finally {
+      setDavBusy(null)
+    }
+  }
+
+  const handlePushDav = async () => {
+    saveWebDavConfig(webdav)
+    setDavBusy('push')
+    try {
+      const res = await pushWebDavBackup(webdav, ownerId)
+      toast.success(`Đã đẩy sao lưu ${res.books} cuốn sách lên WebDAV`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Không đẩy được lên WebDAV.')
+    } finally {
+      setDavBusy(null)
+    }
+  }
+
+  const handlePullDav = async () => {
+    saveWebDavConfig(webdav)
+    setDavBusy('pull')
+    try {
+      const res = await pullWebDavBackup(webdav, ownerId)
+      toast.success(`Đã khôi phục ${res.booksRestored} bản ghi từ WebDAV`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Không kéo được sao lưu từ WebDAV.')
+    } finally {
+      setDavBusy(null)
+    }
+  }
+
+  const handleTestKo = async () => {
+    saveKosyncConfig(kosync)
+    setKoBusy('test')
+    try {
+      const ok = await testKosyncAuth(kosync)
+      if (ok) toast.success('Xác thực tài khoản KOReader KOSync thành công!')
+      else toast.error('Sai tên đăng nhập hoặc mật khẩu KOReader.')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Không kết nối được máy chủ KOSync.')
+    } finally {
+      setKoBusy(null)
+    }
+  }
+
+  const handleSyncKo = async () => {
+    saveKosyncConfig(kosync)
+    setKoBusy('sync')
+    try {
+      const res = await syncAllBooksWithKosync(kosync, ownerId)
+      toast.success(`Đã đối chiếu & đồng bộ ${res.synced} sách với KOReader`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Đồng bộ KOReader thất bại.')
+    } finally {
+      setKoBusy(null)
+    }
+  }
+
+  return (
+    <SectionCard
+      icon={RefreshCw}
+      title="Đồng bộ WebDAV & KOReader (KOSync)"
+      description="Kết nối NAS / Nextcloud cá nhân qua WebDAV hoặc đồng bộ tiến độ với máy đọc sách chạy KOReader."
+      delay={55}
+    >
+      <div className="space-y-4">
+        <div className="space-y-2.5 rounded-2xl border border-line bg-surface-2/40 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink">
+            1. Sao lưu WebDAV (Nextcloud / Koofr / TeraCLOUD)
+          </p>
+          <input
+            value={webdav.url}
+            onChange={(e) => setWebdav((prev) => ({ ...prev, url: e.target.value }))}
+            placeholder="https://cloud.example.com/remote.php/dav/files/user/Lumen"
+            className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              value={webdav.username}
+              onChange={(e) => setWebdav((prev) => ({ ...prev, username: e.target.value }))}
+              placeholder="Tên tài khoản WebDAV"
+              className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+            />
+            <input
+              type="password"
+              value={webdav.password}
+              onChange={(e) => setWebdav((prev) => ({ ...prev, password: e.target.value }))}
+              placeholder="Mật khẩu / App Password"
+              className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="secondary" loading={davBusy === 'test'} onClick={() => void handleTestDav()}>
+              Kiểm tra
+            </Button>
+            <Button size="sm" variant="secondary" loading={davBusy === 'push'} onClick={() => void handlePushDav()}>
+              Đẩy sao lưu
+            </Button>
+            <Button size="sm" variant="secondary" loading={davBusy === 'pull'} onClick={() => void handlePullDav()}>
+              Kéo sao lưu
+            </Button>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 rounded-2xl border border-line bg-surface-2/40 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink">
+            2. Tiến độ đọc KOReader (KOSync)
+          </p>
+          <input
+            value={kosync.serverUrl}
+            onChange={(e) => setKosync((prev) => ({ ...prev, serverUrl: e.target.value }))}
+            placeholder="https://sync.koreader.rocks"
+            className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              value={kosync.username}
+              onChange={(e) => setKosync((prev) => ({ ...prev, username: e.target.value }))}
+              placeholder="Tài khoản KOReader"
+              className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+            />
+            <input
+              type="password"
+              value={kosync.password}
+              onChange={(e) => setKosync((prev) => ({ ...prev, password: e.target.value }))}
+              placeholder="Mật khẩu"
+              className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-[12px] text-ink outline-none"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="secondary" loading={koBusy === 'test'} onClick={() => void handleTestKo()}>
+              Kiểm tra đăng nhập
+            </Button>
+            <Button size="sm" variant="secondary" loading={koBusy === 'sync'} onClick={() => void handleSyncKo()}>
+              Đồng bộ tiến độ ngay
+            </Button>
+          </div>
+        </div>
+      </div>
+    </SectionCard>
+  )
 }
 
 function AiSettingsCard() {

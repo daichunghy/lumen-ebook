@@ -14,7 +14,7 @@ export async function importBookFile(
 ): Promise<ImportResult> {
   if (!isSupportedBookFile(file)) {
     throw new Error(
-      'Định dạng tệp chưa được hỗ trợ. Hỗ trợ: PDF, EPUB, Kindle (MOBI/AZW3/AZW/PRC), FB2 và Truyện tranh (CBZ/CBR/CBT/CB7).',
+      'Định dạng tệp chưa được hỗ trợ. Hỗ trợ: PDF, EPUB, Kindle (MOBI/AZW3/AZW/PRC), FB2, TXT, Markdown, DOCX, HTML, DjVu và Truyện tranh (CBZ/CBR/CBT/CB7).',
     )
   }
 

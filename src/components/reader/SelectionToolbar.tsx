@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react'
-import { Copy, Languages, Sparkles, StickyNote, Trash2 } from 'lucide-react'
+import { BookOpenText, Copy, Languages, Quote, Sparkles, StickyNote, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import type { Highlight, HighlightColor } from '@/lib/types'
@@ -16,6 +16,8 @@ interface SelectionToolbarProps {
   onCreate: (color: HighlightColor) => void
   onNote: () => void
   onCopy: () => void
+  onLookup?: () => void
+  onQuoteCard?: () => void
   onTranslate?: () => void
   onAskAi?: () => void
 }
@@ -25,6 +27,8 @@ export function SelectionToolbar({
   onCreate,
   onNote,
   onCopy,
+  onLookup,
+  onQuoteCard,
   onTranslate,
   onAskAi,
 }: SelectionToolbarProps) {
@@ -70,6 +74,28 @@ export function SelectionToolbar({
       >
         <StickyNote size={14} />
       </button>
+      {onLookup && (
+        <button
+          type="button"
+          aria-label="Tra từ điển"
+          title="Tra từ điển"
+          onClick={onLookup}
+          className="flex h-[30px] w-[30px] items-center justify-center rounded-full text-ink-soft transition-colors hover:bg-ink/[0.06] hover:text-ink"
+        >
+          <BookOpenText size={14} />
+        </button>
+      )}
+      {onQuoteCard && (
+        <button
+          type="button"
+          aria-label="Tạo thẻ ảnh trích dẫn"
+          title="Thẻ ảnh trích dẫn"
+          onClick={onQuoteCard}
+          className="flex h-[30px] w-[30px] items-center justify-center rounded-full text-ink-soft transition-colors hover:bg-ink/[0.06] hover:text-ink"
+        >
+          <Quote size={14} />
+        </button>
+      )}
       {(onTranslate || onAskAi) && <span className="mx-1 h-5 w-px bg-line" />}
       {onTranslate && (
         <button
