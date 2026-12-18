@@ -63,3 +63,11 @@ test('keeps character references and ordered-list delimiters literal', () => {
   assert.ok(md.includes('> 1\\) chữ \\&copy; và mục (giữa)\n'))
   assert.ok(md.includes('> 12\\) \\&\\#x1f4da;\n> 2\\)\n'))
 })
+
+test('exports indented notes and highlights as quoted text, not Markdown code', () => {
+  const md = buildNotesMarkdown('Sách', 'Tác giả', [
+    entry({ text: 'Trích đoạn\n    # Nhớ &amp;', note: '\t1) Đọc thêm\n   \nKết thúc' })
+  ])
+  assert.ok(md.includes('> Trích đoạn\n> &#32;&#32;&#32;&#32;\\# Nhớ \\&amp;'))
+  assert.ok(md.includes('> &#9;1\\) Đọc thêm\n>\n> Kết thúc'))
+})

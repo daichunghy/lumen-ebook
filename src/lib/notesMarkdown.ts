@@ -10,7 +10,13 @@ const escapeMarkdown = (value: string) =>
   value.replace(/[\\`*_{}[\]<>#+.!&|~=-]/g, '\\$&')
     .replace(/^([ ]{0,3}[0-9]{1,9})\)(?=[ \t]|$)/, '$1\\)')
 const quote = (value: string) => normalizeLines(value).split('\n')
-  .map((line) => line ? `> ${escapeMarkdown(line)}` : '>')
+  .map((line) => {
+    if (!line.trim()) return '>'
+    // Raw leading indentation in a blockquote can turn the line into a code block.
+    const indent = line.match(/^[ \t]+/)?.[0] ?? ''
+    const encodedIndent = indent.replace(/ /g, '&#32;').replace(/\t/g, '&#9;')
+    return `> ${encodedIndent}${escapeMarkdown(line.slice(indent.length))}`
+  })
   .join('\n')
 
 export function buildNotesMarkdown(
