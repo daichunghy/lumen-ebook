@@ -53,3 +53,13 @@ test('uses a section locator for ebooks whose pagination can change', () => {
   assert.match(md, /### Phần 4/)
   assert.doesNotMatch(md, /### Trang 4/)
 })
+
+test('keeps character references and ordered-list delimiters literal', () => {
+  const md = buildNotesMarkdown('Sách &amp;', 'Lê &#169;', [
+    entry({text: '1) chữ &copy; và mục (giữa)', note: '12) &#x1f4da;\n2)'})
+  ])
+  assert.ok(md.startsWith('# Ghi chú & Highlight — Sách \\&amp;\n'))
+  assert.ok(md.includes('> **Tác giả:** Lê \\&\\#169;\n'))
+  assert.ok(md.includes('> 1\\) chữ \\&copy; và mục (giữa)\n'))
+  assert.ok(md.includes('> 12\\) \\&\\#x1f4da;\n> 2\\)\n'))
+})

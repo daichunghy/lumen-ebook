@@ -6,7 +6,9 @@ const normalizeLines = (value: string) => value.replace(/\r\n?/g, '\n')
 const asOneLine = (value: string) => normalizeLines(value).replace(/\s+/g, ' ').trim()
 
 // The reader stores these values as plain text, not Markdown. Escape them before adding structure.
-const escapeMarkdown = (value: string) => value.replace(/[\\`*_{}[\]<>#+.!|~=-]/g, '\\$&')
+const escapeMarkdown = (value: string) =>
+  value.replace(/[\\`*_{}[\]<>#+.!&|~=-]/g, '\\$&')
+    .replace(/^([ ]{0,3}[0-9]{1,9})\)(?=[ \t]|$)/, '$1\\)')
 const quote = (value: string) => normalizeLines(value).split('\n')
   .map((line) => line ? `> ${escapeMarkdown(line)}` : '>')
   .join('\n')
