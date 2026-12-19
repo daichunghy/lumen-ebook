@@ -24,9 +24,20 @@ export async function importBookFile(
     db.books.where('fileName').equals(file.name).toArray(),
     db.books.where('contentHash').equals(contentHash).toArray(),
   ])
-  const existing =
-    sameHashes.find((item) => bookOwner(item) === ownerId) ??
-    sameNames.find((item) => item.size === file.size && bookOwner(item) === ownerId)
+  let existing = sameHashes.find((item) => bookOwner(item) === ownerId)
+
+  // Older records may not have a hash. A filename and size only identify
+  // candidates: verify the stored bytes before reusing a book or its progress.
+  if (!existing) {
+    for (const item of sameNames) {
+      if (item.contentHash || item.size !== file.size || bookOwner(item) !== ownerId) continue
+      const stored = await db.files.get(item.id)
+      if (stored?.blob && (await computeBlobSha256(stored.blob)) === contentHash) {
+        existing = item
+        break
+      }
+    }
+  }
 
   if (existing) {
     const existingFile = await db.files.get(existing.id)
