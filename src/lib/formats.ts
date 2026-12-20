@@ -12,10 +12,17 @@ export const SUPPORTED_EXTENSIONS = [
   '.fb2',
   '.fbz',
   '.fb2.zip',
+  '.txt',
+  '.md',
+  '.markdown',
+  '.docx',
+  '.html',
+  '.htm',
   '.cbz',
   '.cbr',
   '.cbt',
   '.cb7',
+  '.djvu',
 ] as const
 
 export const SUPPORTED_FILE_ACCEPT = [
@@ -24,12 +31,17 @@ export const SUPPORTED_FILE_ACCEPT = [
   'application/x-mobipocket-ebook',
   'application/vnd.amazon.ebook',
   'application/x-fictionbook+xml',
+  'text/plain',
+  'text/markdown',
+  'text/html',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.comicbook+zip',
   'application/vnd.comicbook-rar',
   'application/x-cbz',
   'application/x-cbr',
   'application/x-cbt',
   'application/x-cb7',
+  'image/vnd.djvu',
   ...SUPPORTED_EXTENSIONS,
 ].join(',')
 
@@ -98,6 +110,42 @@ const FORMAT_META: Record<BookFormat, FormatBadgeMeta> = {
     extension: '.fb2',
     badgeClass: 'border-teal-500/30 bg-teal-500/12 text-teal-700 dark:text-teal-300',
   },
+  txt: {
+    format: 'txt',
+    label: 'TXT',
+    longLabel: 'Truyện chữ / Văn bản TXT',
+    category: 'ebook',
+    mimeType: 'text/plain',
+    extension: '.txt',
+    badgeClass: 'border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300',
+  },
+  md: {
+    format: 'md',
+    label: 'MD',
+    longLabel: 'Văn bản Markdown',
+    category: 'ebook',
+    mimeType: 'text/markdown',
+    extension: '.md',
+    badgeClass: 'border-cyan-500/30 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300',
+  },
+  docx: {
+    format: 'docx',
+    label: 'DOCX',
+    longLabel: 'Tài liệu Word DOCX',
+    category: 'ebook',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    extension: '.docx',
+    badgeClass: 'border-blue-500/30 bg-blue-500/12 text-blue-700 dark:text-blue-300',
+  },
+  html: {
+    format: 'html',
+    label: 'WEB',
+    longLabel: 'Bài viết / Tài liệu HTML',
+    category: 'ebook',
+    mimeType: 'text/html',
+    extension: '.html',
+    badgeClass: 'border-orange-500/30 bg-orange-500/12 text-orange-700 dark:text-orange-300',
+  },
   cbz: {
     format: 'cbz',
     label: 'CBZ',
@@ -134,6 +182,15 @@ const FORMAT_META: Record<BookFormat, FormatBadgeMeta> = {
     extension: '.cb7',
     badgeClass: 'border-fuchsia-500/30 bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300',
   },
+  djvu: {
+    format: 'djvu',
+    label: 'DJVU',
+    longLabel: 'Tài liệu scan DjVu',
+    category: 'comic',
+    mimeType: 'image/vnd.djvu',
+    extension: '.djvu',
+    badgeClass: 'border-lime-500/30 bg-lime-500/12 text-lime-700 dark:text-lime-300',
+  },
 }
 
 export function formatBadgeMeta(format?: BookFormat | null): FormatBadgeMeta {
@@ -166,10 +223,15 @@ export function detectFormatFromName(fileName: string): BookFormat | null {
   if (lower.endsWith('.mobi') || lower.endsWith('.prc')) return 'mobi'
   if (lower.endsWith('.azw')) return 'azw'
   if (lower.endsWith('.fb2') || lower.endsWith('.fbz') || lower.endsWith('.fb2.zip')) return 'fb2'
+  if (lower.endsWith('.txt')) return 'txt'
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md'
+  if (lower.endsWith('.docx')) return 'docx'
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html'
   if (lower.endsWith('.cbz')) return 'cbz'
   if (lower.endsWith('.cbr')) return 'cbr'
   if (lower.endsWith('.cbt')) return 'cbt'
   if (lower.endsWith('.cb7')) return 'cb7'
+  if (lower.endsWith('.djvu') || lower.endsWith('.djv')) return 'djvu'
   return null
 }
 
@@ -188,25 +250,34 @@ export function isSupportedBookFile(file: File): boolean {
     mime === 'application/x-mobipocket-ebook' ||
     mime === 'application/vnd.amazon.ebook' ||
     mime === 'application/x-fictionbook+xml' ||
+    mime === 'text/plain' ||
+    mime === 'text/markdown' ||
+    mime === 'text/html' ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
     mime === 'application/vnd.comicbook+zip' ||
     mime === 'application/vnd.comicbook-rar' ||
     mime === 'application/x-cbz' ||
     mime === 'application/x-cbr' ||
     mime === 'application/x-cbt' ||
-    mime === 'application/x-cb7'
+    mime === 'application/x-cb7' ||
+    mime === 'image/vnd.djvu' ||
+    mime === 'image/x-djvu'
   )
 }
 
 export function titleFromBookFileName(fileName: string): string {
   const stripped = fileName
-    .replace(/\.(pdf|epub|mobi|azw3|azw|prc|kf8|fb2\.zip|fb2|fbz|cbz|cbr|cbt|cb7)$/i, '')
+    .replace(
+      /\.(pdf|epub|mobi|azw3|azw|prc|kf8|fb2\.zip|fb2|fbz|txt|markdown|md|docx|html?|cbz|cbr|cbt|cb7|djvu?)$/i,
+      '',
+    )
     .replace(/[_]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return cleanTitle(stripped) || 'Tài liệu chưa đặt tên'
 }
 
-export type ArchiveContainerKind = 'zip' | 'rar' | '7z' | 'tar' | 'unknown'
+export type ArchiveContainerKind = 'zip' | 'rar' | '7z' | 'tar' | 'djvu' | 'unknown'
 
 /**
  * Inspects file magic bytes to identify the true underlying container regardless of extension.
@@ -252,6 +323,13 @@ export async function sniffArchiveContainer(blob: Blob): Promise<ArchiveContaine
   ) {
     return 'tar'
   }
+  // DjVu signature ("AT&TFORM")
+  if (
+    head.length >= 8 &&
+    String.fromCharCode(...head.slice(0, 8)) === 'AT&TFORM'
+  ) {
+    return 'djvu'
+  }
   return 'unknown'
 }
 
@@ -280,6 +358,14 @@ export async function detectBookFormat(blob: Blob, fileName: string): Promise<Bo
     return 'pdf'
   }
 
+  // DjVu magic: AT&TFORM
+  if (
+    head.length >= 8 &&
+    String.fromCharCode(...head.slice(0, 8)) === 'AT&TFORM'
+  ) {
+    return 'djvu'
+  }
+
   // Kindle / Mobipocket PDB magic at offset 60..68 ("BOOKMOBI" or "TEXtREAd")
   if (head.length >= 68) {
     const pdbType = String.fromCharCode(...head.slice(60, 68))
@@ -295,26 +381,34 @@ export async function detectBookFormat(blob: Blob, fileName: string): Promise<Bo
   if (container === 'tar') return 'cbt'
 
   if (container === 'zip') {
+    if (byName === 'docx') return 'docx'
     if (byName === 'cbz' || byName === 'cbr' || byName === 'cbt' || byName === 'cb7') {
       return 'cbz'
     }
     if (byName === 'fb2') return 'fb2'
     if (byName === 'epub') return 'epub'
-    // Peek uncompressed ASCII header for "mimetypeapplication/epub+zip"
-    const headAscii = String.fromCharCode(...head.slice(0, Math.min(128, head.length)))
+    // Peek uncompressed ASCII header for "mimetypeapplication/epub+zip" or DOCX zip entries
+    const headAscii = String.fromCharCode(...head.slice(0, Math.min(256, head.length)))
+    if (headAscii.includes('[Content_Types].xml') || headAscii.includes('word/')) {
+      return 'docx'
+    }
     if (headAscii.includes('application/epub+zip') || headAscii.includes('META-INF/container.xml')) {
       return 'epub'
     }
     return byName ?? 'cbz'
   }
 
-  // FictionBook XML text sniff
-  const textSnippet = new TextDecoder('utf-8', { fatal: false }).decode(head.slice(0, 256))
+  // FictionBook XML / HTML text sniff
+  const textSnippet = new TextDecoder('utf-8', { fatal: false }).decode(head.slice(0, 320))
   if (textSnippet.includes('<FictionBook')) return 'fb2'
+  if (byName === 'html') return 'html'
+  if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(textSnippet) && byName !== 'txt' && byName !== 'md') {
+    return 'html'
+  }
 
   if (byName) return byName
   throw new Error(
-    'Định dạng tệp chưa được hỗ trợ. Lumen hỗ trợ PDF, EPUB, Amazon Kindle (MOBI, AZW3, AZW, PRC), FB2 và truyện tranh (CBZ, CBR, CBT, CB7).',
+    'Định dạng tệp chưa được hỗ trợ. Lumen hỗ trợ PDF, EPUB, Kindle (MOBI/AZW3), TXT, MD, DOCX, HTML, FB2, DJVU và Truyện tranh (CBZ/CBR/CBT/CB7).',
   )
 }
 

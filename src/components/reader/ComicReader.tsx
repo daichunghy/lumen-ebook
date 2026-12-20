@@ -17,31 +17,41 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Crop,
   Download,
+  Eye,
   Focus,
   GalleryVerticalEnd,
   Info,
   Keyboard,
+  Languages,
   LayoutGrid,
   List,
   Maximize2,
   Minimize2,
   Minus,
   MoreHorizontal,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
+  ScanSearch,
   Settings2,
   Share2,
   Sparkles,
   Trash2,
+  Upload,
   X,
+  ZoomIn,
 } from 'lucide-react'
 import { ShareBookModal } from '@/components/cloud/ShareBookModal'
 import { AiPanelTab } from '@/components/reader/AiPanelTab'
+import { DictionaryModal } from '@/components/reader/DictionaryModal'
 import { MobileReaderDock, ReaderShortcutsModal } from '@/components/reader/ReaderChrome'
 import { Button, IconButton, Spinner } from '@/components/ui/Button'
 import { Dropdown, type DropdownOption } from '@/components/ui/Dropdown'
 import { Modal } from '@/components/ui/Modal'
+import { isAiConfigured } from '@/lib/aiConfig'
 import type { PdfAgentContext } from '@/lib/aiPdfAgent'
 import { useAuth } from '@/lib/authContext'
 import { syncBookMetaToCloud } from '@/lib/cloudSync'
@@ -50,6 +60,17 @@ import {
   findSpreadIndexForPage,
   type ComicArchiveDocument,
 } from '@/lib/comic'
+import {
+  detectComicPanels,
+  detectImageTrimBox,
+  lookupMokuroPage,
+  parseMokuroJson,
+  translateComicPageWithAi,
+  type ComicPanelRect,
+  type ComicTrimBox,
+  type MokuroPage,
+  type TranslatedBubble,
+} from '@/lib/comicVision'
 import {
   addReadingTime,
   db,
@@ -63,7 +84,7 @@ import type { Book, Bookmark } from '@/lib/types'
 import { useAiProfiles } from '@/lib/useAiProfiles'
 import { clamp, cn, formatBytes, formatNumber, isEditableTarget, relativeTime, uid } from '@/lib/utils'
 
-export type ComicViewMode = 'single' | 'spread' | 'webtoon' | 'gallery'
+export type ComicViewMode = 'single' | 'spread' | 'webtoon' | 'panel' | 'gallery'
 export type ComicFitMode = 'contain' | 'height' | 'width' | 'original'
 export type ComicBackdrop = 'oled' | 'dark' | 'paper' | 'light'
 
@@ -79,6 +100,11 @@ interface ComicReaderPrefs {
   warmth: number
   grayscale: boolean
   invert: boolean
+  autoTrim: boolean
+  magnifier: boolean
+  autoScrollSpeed: number
+  showMokuro: boolean
+  showAiBubbles: boolean
 }
 
 const COMIC_PREFS_KEY = 'lumen.comic.prefs.v1'
@@ -95,6 +121,11 @@ const DEFAULT_COMIC_PREFS: ComicReaderPrefs = {
   warmth: 0,
   grayscale: false,
   invert: false,
+  autoTrim: false,
+  magnifier: false,
+  autoScrollSpeed: 0,
+  showMokuro: true,
+  showAiBubbles: true,
 }
 
 function readComicPrefs(): ComicReaderPrefs {
@@ -117,11 +148,23 @@ const BACKDROP_STYLES: Record<ComicBackdrop, { bg: string; label: string; tone: 
 interface ComicReaderProps {
   book: Book
   archive: ComicArchiveDocument
+  embedded?: boolean
 }
 
 type ComicTab = 'chapters' | 'marks' | 'info' | 'ai'
 
-export function ComicReader({ book, archive }: ComicReaderProps) {
+interface MagnifierLensState {
+  src: string
+  natW: number
+  natH: number
+  relX: number
+  relY: number
+  clientX: number
+  clientY: number
+  isTouch: boolean
+}
+
+export function ComicReader({ book, archive, embedded = false }: ComicReaderProps) {
   const { user } = useAuth()
   const { activeConfig: aiConfig } = useAiProfiles()
   const isCompact = useMediaQuery('(max-width: 767px)')
@@ -164,11 +207,30 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
   const [pageInput, setPageInput] = useState('')
   const touchSwipeRef = useRef<{ x: number; y: number; at: number } | null>(null)
   const lastSwipeAtRef = useRef(0)
+  const activeImgRef = useRef<HTMLImageElement | null>(null)
+  const longPressTimerRef = useRef<number | null>(null)
+  const webtoonContainerRef = useRef<HTMLDivElement>(null)
+
+  // New Pro Comic states: Panel View, Margin Trim, Magnifier, Auto-Scroll, Mokuro, AI Bubbles, Dictionary
+  const [panelIndex, setPanelIndex] = useState(0)
+  const [panelsByKey, setPanelsByKey] = useState<Record<string, ComicPanelRect[]>>({})
+  const [trimBoxes, setTrimBoxes] = useState<Record<number, ComicTrimBox | null>>({})
+  const [lens, setLens] = useState<MagnifierLensState | null>(null)
+  const [autoScrollPlaying, setAutoScrollPlaying] = useState(false)
+  const [externalMokuroJson, setExternalMokuroJson] = useState<string | null>(null)
+  const [aiBubblesByPage, setAiBubblesByPage] = useState<Record<number, TranslatedBubble[]>>({})
+  const [translatingPage, setTranslatingPage] = useState<number | null>(null)
+  const [dictLookup, setDictLookup] = useState<{ word: string; context: string } | null>(null)
 
   // Track wide landscape double-page scans (from ComicInfo.xml + live naturalWidth detection).
   const [widePages, setWidePages] = useState<Set<number>>(
     () => new Set(initialComicMeta?.doublePages ?? []),
   )
+
+  const mokuroMap = useMemo(() => {
+    const raw = externalMokuroJson ?? archive.mokuroJson
+    return raw ? parseMokuroJson(raw) : new Map<string, MokuroPage>()
+  }, [archive.mokuroJson, externalMokuroJson])
 
   const updateComicPrefs = useCallback((patch: Partial<ComicReaderPrefs>) => {
     setComicPrefs((prev) => {
@@ -182,19 +244,45 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
     })
   }, [])
 
-  const registerPageDimensions = useCallback((zeroIndex: number, w: number, h: number) => {
-    if (w > 0 && h > 0 && w / h >= 1.15) {
-      setWidePages((prev) => {
-        if (prev.has(zeroIndex)) return prev
-        const next = new Set(prev)
-        next.add(zeroIndex)
-        return next
-      })
-    }
-  }, [])
+  const handleImageElementLoaded = useCallback(
+    (zeroIndex: number, img: HTMLImageElement) => {
+      const w = img.naturalWidth
+      const h = img.naturalHeight
+      if (zeroIndex === currentPage - 1) {
+        activeImgRef.current = img
+      }
+      if (w > 0 && h > 0 && w / h >= 1.15) {
+        setWidePages((prev) => {
+          if (prev.has(zeroIndex)) return prev
+          const next = new Set(prev)
+          next.add(zeroIndex)
+          return next
+        })
+      }
+      if (comicPrefs.autoTrim && trimBoxes[zeroIndex] === undefined) {
+        const box = detectImageTrimBox(img)
+        setTrimBoxes((prev) => ({ ...prev, [zeroIndex]: box }))
+      }
+      if (comicPrefs.viewMode === 'panel') {
+        const key = `${zeroIndex}:${direction}`
+        if (!panelsByKey[key]) {
+          const detected = detectComicPanels(img, direction)
+          setPanelsByKey((prev) => ({ ...prev, [key]: detected }))
+        }
+      }
+    },
+    [comicPrefs.autoTrim, comicPrefs.viewMode, currentPage, direction, panelsByKey, trimBoxes],
+  )
 
   const effectiveViewMode: ComicViewMode =
-    comicPrefs.viewMode === 'spread' && isCompact ? 'single' : comicPrefs.viewMode
+    comicPrefs.viewMode === 'spread' && (isCompact || embedded) ? 'single' : comicPrefs.viewMode
+
+  const currentPanels = useMemo(() => {
+    const key = `${currentPage - 1}:${direction}`
+    return panelsByKey[key] ?? [{ x: 0, y: 0, w: 1, h: 1 }]
+  }, [currentPage, direction, panelsByKey])
+
+  const safePanelIndex = clamp(panelIndex, 0, Math.max(0, currentPanels.length - 1))
 
   const spreads = useMemo(
     () =>
@@ -263,12 +351,11 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
     }
   }, [archive.toc, book.id, currentPage, isOwnedLibraryBook, totalPages, user])
 
-  const webtoonContainerRef = useRef<HTMLDivElement>(null)
-
   const jumpToPage = useCallback(
     (targetOneBased: number) => {
       const clamped = clamp(Math.round(targetOneBased), 1, totalPages)
       setCurrentPage(clamped)
+      setPanelIndex(0)
       if (effectiveViewMode === 'webtoon') {
         const el = webtoonContainerRef.current?.querySelector<HTMLElement>(
           `[data-comic-page="${clamped}"]`,
@@ -276,11 +363,30 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
         el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }
     },
-    [effectiveViewMode, setCurrentPage, totalPages],
+    [effectiveViewMode, setCurrentPage, setPanelIndex, totalPages],
   )
 
   const stepPage = useCallback(
     (delta: 1 | -1) => {
+      if (effectiveViewMode === 'panel') {
+        const target = safePanelIndex + delta
+        if (target >= 0 && target < currentPanels.length) {
+          setPanelIndex(target)
+          return
+        }
+        const nextPage = clamp(currentPage + delta, 1, totalPages)
+        if (nextPage !== currentPage) {
+          setCurrentPage(nextPage)
+          if (delta < 0) {
+            const prevKey = `${nextPage - 1}:${direction}`
+            const prevCount = panelsByKey[prevKey]?.length ?? 1
+            setPanelIndex(Math.max(0, prevCount - 1))
+          } else {
+            setPanelIndex(0)
+          }
+        }
+        return
+      }
       if (effectiveViewMode === 'spread') {
         const nextIdx = clamp(currentSpreadIndex + delta, 0, spreads.length - 1)
         const slot = spreads[nextIdx]
@@ -289,7 +395,19 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       }
       setCurrentPage((p) => clamp(p + delta, 1, totalPages))
     },
-    [currentSpreadIndex, effectiveViewMode, setCurrentPage, spreads, totalPages],
+    [
+      currentPage,
+      currentPanels.length,
+      currentSpreadIndex,
+      direction,
+      effectiveViewMode,
+      panelsByKey,
+      safePanelIndex,
+      setCurrentPage,
+      setPanelIndex,
+      spreads,
+      totalPages,
+    ],
   )
 
   const stepVisualLeft = useCallback(() => {
@@ -362,6 +480,81 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
     if (user) void syncBookMetaToCloud(book.id, user.uid).catch(() => undefined)
   }, [book.id, currentBookmark, currentPage, isOwnedLibraryBook, user])
 
+  // Webtoon smooth Auto-Scroll loop (#4)
+  useEffect(() => {
+    if (effectiveViewMode !== 'webtoon' || comicPrefs.autoScrollSpeed <= 0 || !autoScrollPlaying) {
+      return
+    }
+    const container = webtoonContainerRef.current
+    if (!container) return
+    let raf = 0
+    let last = performance.now()
+    const pxPerSec = 45 * comicPrefs.autoScrollSpeed
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000)
+      last = now
+      container.scrollTop += pxPerSec * dt
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
+        setAutoScrollPlaying(false)
+        return
+      }
+      raf = window.requestAnimationFrame(step)
+    }
+    raf = window.requestAnimationFrame(step)
+    const pauseOnUser = () => setAutoScrollPlaying(false)
+    container.addEventListener('wheel', pauseOnUser, { passive: true })
+    container.addEventListener('touchstart', pauseOnUser, { passive: true })
+    return () => {
+      window.cancelAnimationFrame(raf)
+      container.removeEventListener('wheel', pauseOnUser)
+      container.removeEventListener('touchstart', pauseOnUser)
+    }
+  }, [autoScrollPlaying, comicPrefs.autoScrollSpeed, effectiveViewMode])
+
+  const handleTranslateActivePage = useCallback(async () => {
+    if (!isAiConfigured(aiConfig)) {
+      toast.info('Hãy cấu hình AI (có Vision như Gemini / GPT-4o) trong Trợ lý AI hoặc Cài đặt.')
+      setPanelTab('ai')
+      setPanelOpen(true)
+      return
+    }
+    const img = activeImgRef.current
+    if (!img || !img.naturalWidth) {
+      toast.info('Đang tải ảnh trang này, thử lại sau giây lát.')
+      return
+    }
+    const targetPage = currentPage
+    setTranslatingPage(targetPage)
+    try {
+      const bubbles = await translateComicPageWithAi(
+        aiConfig,
+        img,
+        aiConfig.targetLang || 'Tiếng Việt',
+        direction,
+      )
+      setAiBubblesByPage((prev) => ({ ...prev, [targetPage - 1]: bubbles }))
+      updateComicPrefs({ showAiBubbles: true })
+      if (bubbles.length === 0) {
+        toast.info('Không phát hiện lời thoại nổi bật trên trang này.')
+      } else {
+        toast.success(`Đã dịch ${bubbles.length} khung thoại trên trang ${targetPage}`)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không thể dịch lời thoại trang này.')
+    } finally {
+      setTranslatingPage(null)
+    }
+  }, [
+    aiConfig,
+    currentPage,
+    direction,
+    setAiBubblesByPage,
+    setPanelOpen,
+    setPanelTab,
+    setTranslatingPage,
+    updateComicPrefs,
+  ])
+
   // Keyboard shortcuts.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -382,12 +575,27 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       } else if (event.key.toLowerCase() === 'd') {
         event.preventDefault()
         toggleDirection()
+      } else if (event.key.toLowerCase() === 'm') {
+        event.preventDefault()
+        updateComicPrefs({ magnifier: !comicPrefs.magnifier })
+        setLens(null)
       } else if (event.key.toLowerCase() === 'o') {
         event.preventDefault()
         updateComicPrefs({ offsetCover: !comicPrefs.offsetCover })
+      } else if (event.key === '1') {
+        updateComicPrefs({ viewMode: 'single' })
+      } else if (event.key === '2') {
+        updateComicPrefs({ viewMode: 'spread' })
+      } else if (event.key === '3') {
+        updateComicPrefs({ viewMode: 'webtoon' })
+      } else if (event.key === '4') {
+        updateComicPrefs({ viewMode: 'gallery' })
+      } else if (event.key === '5') {
+        updateComicPrefs({ viewMode: 'panel' })
+        setPanelIndex(0)
       } else if (event.key.toLowerCase() === 'v') {
         event.preventDefault()
-        const order: ComicViewMode[] = ['single', 'spread', 'webtoon', 'gallery']
+        const order: ComicViewMode[] = ['single', 'spread', 'webtoon', 'panel', 'gallery']
         const next = order[(order.indexOf(comicPrefs.viewMode) + 1) % order.length]
         updateComicPrefs({ viewMode: next })
       } else if (event.key.toLowerCase() === 'b') {
@@ -412,11 +620,13 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       } else if (event.key === 'Escape') {
         setSettingsOpen(false)
         setPanelOpen(false)
+        setLens(null)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
+    comicPrefs.magnifier,
     comicPrefs.offsetCover,
     comicPrefs.viewMode,
     effectiveViewMode,
@@ -465,16 +675,73 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
     }
   }
 
+  useEffect(() => {
+    const t = longPressTimerRef.current
+    return () => {
+      if (t) window.clearTimeout(t)
+    }
+  }, [])
+
+  const updateLensFromClientPoint = (img: HTMLImageElement, clientX: number, clientY: number, isTouch: boolean) => {
+    const rect = img.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || !img.naturalWidth) return
+    const relX = clamp((clientX - rect.left) / rect.width, 0, 1)
+    const relY = clamp((clientY - rect.top) / rect.height, 0, 1)
+    setLens({
+      src: img.currentSrc || img.src,
+      natW: rect.width,
+      natH: rect.height,
+      relX,
+      relY,
+      clientX,
+      clientY,
+      isTouch,
+    })
+  }
+
   const handleComicTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1) return
+    const touch = e.touches[0]
     touchSwipeRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
+      x: touch.clientX,
+      y: touch.clientY,
       at: Date.now(),
+    }
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current)
+    const cx = touch.clientX
+    const cy = touch.clientY
+    longPressTimerRef.current = window.setTimeout(() => {
+      const img = activeImgRef.current
+      if (img) updateLensFromClientPoint(img, cx, cy, true)
+    }, 350)
+  }
+
+  const handleComicTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return
+    const touch = e.touches[0]
+    if (longPressTimerRef.current && touchSwipeRef.current) {
+      const dist = Math.hypot(touch.clientX - touchSwipeRef.current.x, touch.clientY - touchSwipeRef.current.y)
+      if (dist > 14 && !lens) {
+        window.clearTimeout(longPressTimerRef.current)
+        longPressTimerRef.current = null
+      }
+    }
+    if (lens && activeImgRef.current) {
+      updateLensFromClientPoint(activeImgRef.current, touch.clientX, touch.clientY, true)
     }
   }
 
   const handleComicTouchEnd = (e: React.TouchEvent) => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = null
+    }
+    if (lens) {
+      setLens(null)
+      touchSwipeRef.current = null
+      lastSwipeAtRef.current = Date.now()
+      return
+    }
     const start = touchSwipeRef.current
     touchSwipeRef.current = null
     if (!start || e.changedTouches.length !== 1 || zoom > 1.05) return
@@ -497,6 +764,15 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
     else if (immersive) setHudVisible((v) => !v)
   }
 
+  const activeMokuroPage = useMemo(() => {
+    if (!comicPrefs.showMokuro || mokuroMap.size === 0) return undefined
+    const entry = archive.pages[currentPage - 1]
+    if (!entry) return undefined
+    return lookupMokuroPage(mokuroMap, entry.name, currentPage - 1)
+  }, [archive.pages, comicPrefs.showMokuro, currentPage, mokuroMap])
+
+  const activeAiBubbles = comicPrefs.showAiBubbles ? aiBubblesByPage[currentPage - 1] : undefined
+
   const moreOptions: DropdownOption[] = [
     {
       label: 'Trang đơn',
@@ -511,6 +787,15 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       onSelect: () => updateComicPrefs({ viewMode: 'spread' }),
     },
     {
+      label: 'Đọc từng khung tranh (Panel)',
+      icon: <ScanSearch size={14} />,
+      checked: comicPrefs.viewMode === 'panel',
+      onSelect: () => {
+        setPanelIndex(0)
+        updateComicPrefs({ viewMode: 'panel' })
+      },
+    },
+    {
       label: 'Cuộn Webtoon liền mạch',
       icon: <GalleryVerticalEnd size={14} />,
       checked: comicPrefs.viewMode === 'webtoon',
@@ -521,6 +806,27 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       icon: <LayoutGrid size={14} />,
       checked: comicPrefs.viewMode === 'gallery',
       onSelect: () => updateComicPrefs({ viewMode: 'gallery' }),
+    },
+    {
+      label: translatingPage === currentPage ? 'AI đang dịch thoại…' : 'AI Dịch thoại trang này',
+      icon: <Languages size={14} />,
+      onSelect: () => void handleTranslateActivePage(),
+      separatorBefore: true,
+    },
+    {
+      label: comicPrefs.magnifier ? 'Tắt kính lúp (M)' : 'Bật kính lúp soi chi tiết (M)',
+      icon: <ZoomIn size={14} />,
+      checked: comicPrefs.magnifier,
+      onSelect: () => {
+        updateComicPrefs({ magnifier: !comicPrefs.magnifier })
+        setLens(null)
+      },
+    },
+    {
+      label: comicPrefs.autoTrim ? 'Tắt cắt viền trắng' : 'Tự động cắt viền trắng',
+      icon: <Crop size={14} />,
+      checked: comicPrefs.autoTrim,
+      onSelect: () => updateComicPrefs({ autoTrim: !comicPrefs.autoTrim }),
     },
     {
       label: direction === 'rtl' ? 'Đổi sang Comic (Trái → Phải)' : 'Đổi sang Manga (Phải → Trái)',
@@ -548,13 +854,18 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       icon: <Keyboard size={14} />,
       onSelect: () => setShortcutsOpen(true),
     },
-    ...(isOwnedLibraryBook
+    ...(isOwnedLibraryBook && !embedded
       ? [
+          {
+            label: 'Mở đọc song song (2 sách)',
+            icon: <Columns2 size={14} />,
+            onSelect: () => window.location.assign(`#/parallel?left=${book.id}`),
+            separatorBefore: true,
+          },
           {
             label: 'Chia sẻ link truyện',
             icon: <Share2 size={14} />,
             onSelect: () => setShareOpen(true),
-            separatorBefore: true,
           },
         ]
       : []),
@@ -613,7 +924,10 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
 
   return (
     <div
-      className="reader-shell relative flex h-dvh flex-col overflow-hidden select-none"
+      className={cn(
+        'reader-shell relative flex flex-col overflow-hidden select-none',
+        embedded ? 'h-full' : 'h-dvh',
+      )}
       data-reader-theme={backdropMeta.tone === 'dark' ? 'night' : 'light'}
       data-tone={backdropMeta.tone}
       data-focus={focusMode ? 'true' : 'false'}
@@ -631,14 +945,16 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
           immersive && !showChrome && 'pointer-events-none -translate-y-[110%] opacity-0',
         )}
       >
-        <Link
-          to="/"
-          className="reader-btn h-10 w-10 shrink-0"
-          title="Quay lại thư viện"
-          aria-label="Quay lại thư viện"
-        >
-          <ArrowLeft size={19} />
-        </Link>
+        {!embedded && (
+          <Link
+            to="/"
+            className="reader-btn h-10 w-10 shrink-0"
+            title="Quay lại thư viện"
+            aria-label="Quay lại thư viện"
+          >
+            <ArrowLeft size={19} />
+          </Link>
+        )}
 
         <IconButton
           className="reader-btn hidden h-9 w-9 shrink-0 md:inline-flex"
@@ -667,35 +983,44 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
           <p className="mt-0.5 truncate text-[10.5px] reader-muted">
             {direction === 'rtl' ? 'Manga (RTL)' : 'Comic (LTR)'} · Trang{' '}
             {formatNumber(currentPage)} / {formatNumber(totalPages)}
+            {effectiveViewMode === 'panel' && currentPanels.length > 1
+              ? ` · Khung ${safePanelIndex + 1}/${currentPanels.length}`
+              : ''}
           </p>
         </div>
 
-        {/* Desktop View Mode Pill Switcher */}
-        <div className="hidden items-center rounded-full border border-[var(--reader-line)] bg-[var(--reader-hover)]/60 p-0.5 lg:flex">
-          {(
-            [
-              { id: 'single', label: 'Đơn', icon: BookOpen },
-              { id: 'spread', label: 'Đôi', icon: Columns2 },
-              { id: 'webtoon', label: 'Webtoon', icon: GalleryVerticalEnd },
-              { id: 'gallery', label: 'Lưới', icon: LayoutGrid },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => updateComicPrefs({ viewMode: opt.id })}
-              className={cn(
-                'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition',
-                comicPrefs.viewMode === opt.id
-                  ? 'bg-accent text-white shadow-xs'
-                  : 'reader-muted hover:text-current',
-              )}
-            >
-              <opt.icon size={12} />
-              <span>{opt.label}</span>
-            </button>
-          ))}
-        </div>
+        {/* Desktop View Mode Pill Switcher (hidden in embedded split-screen to preserve title legibility) */}
+        {!embedded && (
+          <div className="hidden items-center rounded-full border border-[var(--reader-line)] bg-[var(--reader-hover)]/60 p-0.5 lg:flex">
+            {(
+              [
+                { id: 'single', label: 'Đơn', icon: BookOpen },
+                { id: 'spread', label: 'Đôi', icon: Columns2 },
+                { id: 'panel', label: 'Khung', icon: ScanSearch },
+                { id: 'webtoon', label: 'Webtoon', icon: GalleryVerticalEnd },
+                { id: 'gallery', label: 'Lưới', icon: LayoutGrid },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  if (opt.id === 'panel') setPanelIndex(0)
+                  updateComicPrefs({ viewMode: opt.id })
+                }}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition',
+                  comicPrefs.viewMode === opt.id
+                    ? 'bg-accent text-white shadow-xs'
+                    : 'reader-muted hover:text-current',
+                )}
+              >
+                <opt.icon size={12} />
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Desktop controls (on mobile these live cleanly in MobileReaderDock!) */}
         <button
@@ -765,7 +1090,17 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
             className="relative flex min-w-0 flex-1 items-center justify-center overflow-auto"
             onClick={handleComicSurfaceClick}
             onTouchStart={handleComicTouchStart}
+            onTouchMove={handleComicTouchMove}
             onTouchEnd={handleComicTouchEnd}
+            onPointerMove={(e) => {
+              if (!comicPrefs.magnifier || e.pointerType === 'touch') return
+              if (activeImgRef.current) {
+                updateLensFromClientPoint(activeImgRef.current, e.clientX, e.clientY, false)
+              }
+            }}
+            onPointerLeave={() => {
+              if (lens && !lens.isTouch) setLens(null)
+            }}
             onDoubleClick={() => setZoom((z) => (z > 1.05 ? 1 : 1.75))}
           >
             <ComicPageImage
@@ -776,7 +1111,13 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
               zoom={zoom}
               immersive={immersive}
               filterStyle={imageFilterStyle}
-              onDimensions={registerPageDimensions}
+              trimBox={comicPrefs.autoTrim ? trimBoxes[currentPage - 1] ?? null : null}
+              mokuroPage={activeMokuroPage}
+              aiBubbles={activeAiBubbles}
+              onLookupMokuro={(text) =>
+                setDictLookup({ word: text, context: `Trang ${currentPage} · ${activeBook.title}` })
+              }
+              onImageReady={handleImageElementLoaded}
             />
             <ComicNavButtons
               onLeft={stepVisualLeft}
@@ -786,12 +1127,36 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
           </div>
         )}
 
+        {/* 1b. Guided Panel View Mode (#5) */}
+        {effectiveViewMode === 'panel' && (
+          <ComicGuidedPanelStage
+            archive={archive}
+            pageIndex={currentPage - 1}
+            direction={direction}
+            panels={currentPanels}
+            panelIndex={safePanelIndex}
+            filterStyle={imageFilterStyle}
+            mokuroPage={activeMokuroPage}
+            aiBubbles={activeAiBubbles}
+            onLookupMokuro={(text) =>
+              setDictLookup({ word: text, context: `Trang ${currentPage} · ${activeBook.title}` })
+            }
+            onImageReady={handleImageElementLoaded}
+            onLeft={stepVisualLeft}
+            onRight={stepVisualRight}
+            onCenterTap={() => {
+              if (immersive) setHudVisible((v) => !v)
+            }}
+          />
+        )}
+
         {/* 2. Smart Double-Page Spread Mode */}
         {effectiveViewMode === 'spread' && (
           <div
             className="relative flex min-w-0 flex-1 items-center justify-center overflow-auto p-2"
             onClick={handleComicSurfaceClick}
             onTouchStart={handleComicTouchStart}
+            onTouchMove={handleComicTouchMove}
             onTouchEnd={handleComicTouchEnd}
             onDoubleClick={() => setZoom((z) => (z > 1.05 ? 1 : 1.6))}
           >
@@ -812,7 +1177,8 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
                   spreadHalf={orderedSpreadPages.length === 2}
                   immersive={immersive}
                   filterStyle={imageFilterStyle}
-                  onDimensions={registerPageDimensions}
+                  trimBox={comicPrefs.autoTrim ? trimBoxes[pageIdx] ?? null : null}
+                  onImageReady={handleImageElementLoaded}
                 />
               ))}
             </div>
@@ -833,7 +1199,7 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
         {effectiveViewMode === 'webtoon' && (
           <div
             ref={webtoonContainerRef}
-            className="min-w-0 flex-1 overflow-y-auto scroll-smooth"
+            className="min-w-0 flex-1 overflow-y-auto"
             onClick={() => {
               if (immersive) setHudVisible((v) => !v)
             }}
@@ -851,8 +1217,9 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
                   archive={archive}
                   pageIndex={page.index}
                   filterStyle={imageFilterStyle}
+                  trimBox={comicPrefs.autoTrim ? trimBoxes[page.index] ?? null : null}
                   onVisible={(p) => setCurrentPage(p)}
-                  onDimensions={registerPageDimensions}
+                  onImageReady={handleImageElementLoaded}
                 />
               ))}
             </div>
@@ -878,6 +1245,60 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
             </div>
           </div>
         )}
+
+        {/* Floating Toggle Bar for AI Speech-Bubble Translation */}
+        {aiBubblesByPage[currentPage - 1] && aiBubblesByPage[currentPage - 1].length > 0 && (
+          <div className="reader-surface absolute left-3 top-[calc(62px+env(safe-area-inset-top))] z-20 flex items-center gap-1.5 rounded-full border border-[var(--reader-line)] px-2.5 py-1 text-[11px] shadow-md backdrop-blur-md">
+            <Languages size={12} className="text-accent-text" />
+            <button
+              type="button"
+              onClick={() => updateComicPrefs({ showAiBubbles: !comicPrefs.showAiBubbles })}
+              className="font-semibold hover:underline"
+            >
+              {comicPrefs.showAiBubbles ? 'Ẩn bong bóng dịch' : 'Hiện bong bóng dịch'}
+            </button>
+          </div>
+        )}
+
+        {/* Webtoon Auto-Scroll Pill (#4) */}
+        {effectiveViewMode === 'webtoon' && comicPrefs.autoScrollSpeed > 0 && (
+          <div className="reader-surface absolute bottom-16 right-4 z-25 flex items-center gap-1.5 rounded-full border border-[var(--reader-line)] px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur-xl md:bottom-14">
+            <button
+              type="button"
+              onClick={() => setAutoScrollPlaying((p) => !p)}
+              aria-label={autoScrollPlaying ? 'Tạm dừng cuộn' : 'Tiếp tục cuộn'}
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-white"
+            >
+              {autoScrollPlaying ? <Pause size={12} /> : <Play size={12} className="ml-0.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                updateComicPrefs({
+                  autoScrollSpeed: comicPrefs.autoScrollSpeed >= 3 ? 1 : comicPrefs.autoScrollSpeed + 1,
+                })
+              }
+              className="px-1.5 font-semibold tabular-nums"
+              title="Đổi tốc độ cuộn Webtoon"
+            >
+              {comicPrefs.autoScrollSpeed}×
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoScrollPlaying(false)
+                updateComicPrefs({ autoScrollSpeed: 0 })
+              }}
+              aria-label="Tắt tự động cuộn"
+              className="flex h-6 w-6 items-center justify-center rounded-full reader-muted hover:text-current"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
+        {/* Circular 2.4x Magnifier Lens Overlay (#4) */}
+        {lens && <ComicMagnifierLens lens={lens} />}
 
         {/* Eye-care warmth overlay */}
         <div className="reader-warmth" aria-hidden="true" />
@@ -1295,6 +1716,7 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
                 [
                   { id: 'single', label: 'Trang đơn', icon: BookOpen },
                   { id: 'spread', label: 'Trang đôi thông minh', icon: Columns2 },
+                  { id: 'panel', label: 'Từng khung tranh', icon: ScanSearch },
                   { id: 'webtoon', label: 'Cuộn Webtoon', icon: GalleryVerticalEnd },
                   { id: 'gallery', label: 'Lưới trang', icon: LayoutGrid },
                 ] as const
@@ -1302,7 +1724,10 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => updateComicPrefs({ viewMode: opt.id })}
+                  onClick={() => {
+                    if (opt.id === 'panel') setPanelIndex(0)
+                    updateComicPrefs({ viewMode: opt.id })
+                  }}
                   className={cn(
                     'flex items-center gap-2 rounded-xl border px-3 py-2 text-[11.5px] font-medium transition',
                     comicPrefs.viewMode === opt.id
@@ -1376,8 +1801,125 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
             />
           </label>
 
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex items-center justify-between rounded-xl border border-line bg-surface-2/50 px-3 py-2 text-[11.5px]">
+              <span className="inline-flex items-center gap-1.5">
+                <Crop size={13} className="text-muted" />
+                Cắt viền trắng
+              </span>
+              <input
+                type="checkbox"
+                checked={comicPrefs.autoTrim}
+                onChange={(e) => updateComicPrefs({ autoTrim: e.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex items-center justify-between rounded-xl border border-line bg-surface-2/50 px-3 py-2 text-[11.5px]">
+              <span className="inline-flex items-center gap-1.5">
+                <ZoomIn size={13} className="text-muted" />
+                Kính lúp (M)
+              </span>
+              <input
+                type="checkbox"
+                checked={comicPrefs.magnifier}
+                onChange={(e) => {
+                  updateComicPrefs({ magnifier: e.target.checked })
+                  setLens(null)
+                }}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-2 rounded-2xl border border-line bg-surface-2/50 p-3">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-ink">
+                <Eye size={13} className="text-muted" />
+                Lớp chữ Manga (.mokuro) & Dịch AI
+              </span>
+              <div className="flex items-center gap-2">
+                {mokuroMap.size > 0 && (
+                  <label className="inline-flex items-center gap-1 text-[11px] text-muted">
+                    <input
+                      type="checkbox"
+                      checked={comicPrefs.showMokuro}
+                      onChange={(e) => updateComicPrefs({ showMokuro: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    Hiện chữ
+                  </label>
+                )}
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[10.5px] font-medium text-ink hover:border-accent/40">
+                  <Upload size={11} />
+                  Nạp .mokuro
+                  <input
+                    type="file"
+                    accept=".mokuro,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (!file) return
+                      void file.text().then((txt) => {
+                        setExternalMokuroJson(txt)
+                        updateComicPrefs({ showMokuro: true })
+                        toast.success(`Đã nạp dữ liệu chữ từ ${file.name}`)
+                      })
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Languages size={13} />}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  void handleTranslateActivePage()
+                }}
+              >
+                {translatingPage === currentPage ? 'Đang dịch…' : 'AI Dịch thoại trang hiện tại'}
+              </Button>
+              {aiBubblesByPage[currentPage - 1]?.length ? (
+                <label className="inline-flex items-center gap-1 text-[11px] text-muted">
+                  <input
+                    type="checkbox"
+                    checked={comicPrefs.showAiBubbles}
+                    onChange={(e) => updateComicPrefs({ showAiBubbles: e.target.checked })}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  Hiện bong bóng dịch
+                </label>
+              ) : null}
+            </div>
+          </div>
+
           {comicPrefs.viewMode === 'webtoon' && (
             <div className="space-y-2.5 rounded-2xl border border-line bg-surface-2/50 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-muted">Tự động cuộn Webtoon</span>
+                <div className="flex gap-1">
+                  {[0, 1, 2, 3].map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => {
+                        updateComicPrefs({ autoScrollSpeed: spd })
+                        setAutoScrollPlaying(spd > 0)
+                      }}
+                      className={cn(
+                        'rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold',
+                        comicPrefs.autoScrollSpeed === spd
+                          ? 'border-accent bg-accent-soft text-accent-text'
+                          : 'border-line bg-surface text-muted',
+                      )}
+                    >
+                      {spd === 0 ? 'Tắt' : `${spd}×`}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-muted">
                   <span>Độ rộng dải Webtoon</span>
@@ -1551,6 +2093,16 @@ export function ComicReader({ book, archive }: ComicReaderProps) {
       />
 
       <ShareBookModal book={shareOpen ? activeBook : null} onClose={() => setShareOpen(false)} />
+
+      <DictionaryModal
+        open={Boolean(dictLookup)}
+        word={dictLookup?.word ?? ''}
+        context={dictLookup?.context ?? ''}
+        bookId={book.id}
+        bookTitle={activeBook.title}
+        page={currentPage}
+        onClose={() => setDictLookup(null)}
+      />
     </div>
   )
 }
@@ -1596,6 +2148,225 @@ function ComicNavButtons({
   )
 }
 
+function ComicMagnifierLens({ lens }: { lens: MagnifierLensState }) {
+  const size = 180
+  const zoomFactor = 2.4
+  const topOffset = lens.isTouch ? lens.clientY - size - 24 : lens.clientY - size / 2
+  const left = clamp(lens.clientX - size / 2, 8, Math.max(8, window.innerWidth - size - 8))
+  const top = clamp(topOffset, 8, Math.max(8, window.innerHeight - size - 8))
+
+  const bgW = lens.natW * zoomFactor
+  const bgH = lens.natH * zoomFactor
+  const bgX = size / 2 - lens.relX * bgW
+  const bgY = size / 2 - lens.relY * bgH
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed z-50 rounded-full border-2 border-white/85 shadow-[0_14px_40px_rgba(0,0,0,0.65)] ring-1 ring-black/30"
+      style={{
+        width: size,
+        height: size,
+        left,
+        top,
+        backgroundColor: '#0c0d11',
+        backgroundImage: `url("${lens.src}")`,
+        backgroundRepeat: 'no-repeat',
+        backgroundSize: `${bgW}px ${bgH}px`,
+        backgroundPosition: `${bgX}px ${bgY}px`,
+      }}
+    />
+  )
+}
+
+function ComicPageOverlays({
+  mokuroPage,
+  aiBubbles,
+  onLookupMokuro,
+}: {
+  mokuroPage?: MokuroPage
+  aiBubbles?: TranslatedBubble[]
+  onLookupMokuro?: (word: string) => void
+}) {
+  if (!mokuroPage && (!aiBubbles || aiBubbles.length === 0)) return null
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      {mokuroPage &&
+        mokuroPage.img_width > 0 &&
+        mokuroPage.img_height > 0 &&
+        mokuroPage.blocks.map((blk, i) => {
+          const [x1, y1, x2, y2] = blk.box
+          const left = (x1 / mokuroPage.img_width) * 100
+          const top = (y1 / mokuroPage.img_height) * 100
+          const width = ((x2 - x1) / mokuroPage.img_width) * 100
+          const height = ((y2 - y1) / mokuroPage.img_height) * 100
+          const text = blk.lines.join(' ').trim()
+          if (!text) return null
+          return (
+            <button
+              key={`mk-${i}`}
+              type="button"
+              title={`Tra từ: ${text}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onLookupMokuro?.(text)
+              }}
+              className="pointer-events-auto absolute rounded border border-transparent text-transparent transition hover:border-amber-400/75 hover:bg-amber-400/15 focus:border-amber-400"
+              style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
+            >
+              <span className="sr-only">{text}</span>
+            </button>
+          )
+        })}
+
+      {aiBubbles &&
+        aiBubbles.map((b, i) => (
+          <div
+            key={`ai-b-${i}`}
+            title={b.original || b.translation}
+            className="pointer-events-auto absolute flex items-center justify-center rounded-xl border border-black/15 bg-white/92 p-1 text-center text-[11px] font-semibold leading-tight text-zinc-900 shadow-md backdrop-blur-xs"
+            style={{
+              left: `${b.x * 100}%`,
+              top: `${b.y * 100}%`,
+              width: `${b.w * 100}%`,
+              minHeight: `${b.h * 100}%`,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {b.translation}
+          </div>
+        ))}
+    </div>
+  )
+}
+
+function ComicGuidedPanelStage({
+  archive,
+  pageIndex,
+  direction,
+  panels,
+  panelIndex,
+  filterStyle,
+  mokuroPage,
+  aiBubbles,
+  onLookupMokuro,
+  onImageReady,
+  onLeft,
+  onRight,
+  onCenterTap,
+}: {
+  archive: ComicArchiveDocument
+  pageIndex: number
+  direction: 'rtl' | 'ltr'
+  panels: ComicPanelRect[]
+  panelIndex: number
+  filterStyle: CSSProperties
+  mokuroPage?: MokuroPage
+  aiBubbles?: TranslatedBubble[]
+  onLookupMokuro?: (text: string) => void
+  onImageReady: (index: number, img: HTMLImageElement) => void
+  onLeft: () => void
+  onRight: () => void
+  onCenterTap: () => void
+}) {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [url, setUrl] = useState<string | null>(null)
+  const [stageSize, setStageSize] = useState({ w: 800, h: 600 })
+  const [natSize, setNatSize] = useState({ w: 800, h: 1200 })
+
+  useEffect(() => {
+    let cancelled = false
+    void archive.getPageUrl(pageIndex).then((u) => {
+      if (!cancelled) setUrl(u)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [archive, pageIndex])
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const update = () => setStageSize({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const obs = new ResizeObserver(update)
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [])
+
+  const panel = panels[clamp(panelIndex, 0, Math.max(0, panels.length - 1))] ?? {
+    x: 0,
+    y: 0,
+    w: 1,
+    h: 1,
+  }
+
+  // Compute exact panel camera transform inside stageSize
+  const baseScale = Math.min(stageSize.w / Math.max(1, natSize.w), stageSize.h / Math.max(1, natSize.h))
+  const imgW = natSize.w * baseScale
+  const imgH = natSize.h * baseScale
+  const pw = Math.max(10, panel.w * imgW)
+  const ph = Math.max(10, panel.h * imgH)
+  const zoomScale = clamp(Math.min(stageSize.w / pw, stageSize.h / ph) * 0.9, 1, 2.8)
+  const cx = (panel.x + panel.w / 2) * imgW
+  const cy = (panel.y + panel.h / 2) * imgH
+  const tx = stageSize.w / 2 - cx * zoomScale
+  const ty = stageSize.h / 2 - cy * zoomScale
+
+  return (
+    <div
+      ref={stageRef}
+      className="relative min-w-0 flex-1 overflow-hidden"
+      onClick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect()
+        const relX = (e.clientX - rect.left) / Math.max(1, rect.width)
+        if (relX < 0.25) onLeft()
+        else if (relX > 0.75) onRight()
+        else onCenterTap()
+      }}
+    >
+      {!url ? (
+        <div className="flex h-full w-full items-center justify-center">
+          <Spinner className="h-6 w-6" />
+        </div>
+      ) : (
+        <div
+          className="relative transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{
+            width: imgW,
+            height: imgH,
+            transformOrigin: '0 0',
+            transform: `translate3d(${tx}px, ${ty}px, 0) scale(${zoomScale})`,
+          }}
+        >
+          <img
+            src={url}
+            alt={`Trang ${pageIndex + 1} khung ${panelIndex + 1}`}
+            draggable={false}
+            className="block h-full w-full select-none object-contain"
+            style={filterStyle}
+            onLoad={(e) => {
+              setNatSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+              onImageReady(pageIndex, e.currentTarget)
+            }}
+          />
+          <ComicPageOverlays
+            mokuroPage={mokuroPage}
+            aiBubbles={aiBubbles}
+            onLookupMokuro={onLookupMokuro}
+          />
+        </div>
+      )}
+      {panels.length > 1 && (
+        <span className="pointer-events-none absolute bottom-16 left-1/2 -translate-x-1/2 rounded-full border border-white/15 bg-black/70 px-2.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-white backdrop-blur md:bottom-3">
+          Khung {panelIndex + 1} / {panels.length}
+        </span>
+      )}
+      <ComicNavButtons onLeft={onLeft} onRight={onRight} direction={direction} />
+    </div>
+  )
+}
+
 function ComicPageImage({
   archive,
   pageIndex,
@@ -1604,7 +2375,11 @@ function ComicPageImage({
   spreadHalf = false,
   immersive = false,
   filterStyle,
-  onDimensions,
+  trimBox = null,
+  mokuroPage,
+  aiBubbles,
+  onLookupMokuro,
+  onImageReady,
 }: {
   archive: ComicArchiveDocument
   pageIndex: number
@@ -1613,7 +2388,11 @@ function ComicPageImage({
   spreadHalf?: boolean
   immersive?: boolean
   filterStyle: CSSProperties
-  onDimensions: (index: number, w: number, h: number) => void
+  trimBox?: ComicTrimBox | null
+  mokuroPage?: MokuroPage
+  aiBubbles?: TranslatedBubble[]
+  onLookupMokuro?: (word: string) => void
+  onImageReady: (index: number, img: HTMLImageElement) => void
 }) {
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState(false)
@@ -1664,20 +2443,40 @@ function ComicPageImage({
           ? 'max-w-none h-auto'
           : `${maxH} max-w-full w-auto h-auto object-contain`
 
+  const trimClip = trimBox
+    ? `inset(${(trimBox.top * 100).toFixed(2)}% ${(trimBox.right * 100).toFixed(2)}% ${(trimBox.bottom * 100).toFixed(2)}% ${(trimBox.left * 100).toFixed(2)}%)`
+    : undefined
+  const trimBoost = trimBox
+    ? Math.min(1.28, 1 / Math.max(0.68, 1 - Math.max(trimBox.left + trimBox.right, trimBox.top + trimBox.bottom)))
+    : 1
+  const totalScale = zoom * trimBoost
+
   return (
-    <img
-      src={url}
-      alt={`Trang ${pageIndex + 1}`}
-      draggable={false}
-      decoding="async"
-      onLoad={(e) => onDimensions(pageIndex, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
-      className={cn('block transition-transform duration-150', sizeClass)}
+    <div
+      className="relative inline-block transition-transform duration-150"
       style={{
-        ...filterStyle,
-        transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+        transform: totalScale !== 1 ? `scale(${totalScale})` : undefined,
         transformOrigin: 'center center',
       }}
-    />
+    >
+      <img
+        src={url}
+        alt={`Trang ${pageIndex + 1}`}
+        draggable={false}
+        decoding="async"
+        onLoad={(e) => onImageReady(pageIndex, e.currentTarget)}
+        className={cn('block', sizeClass)}
+        style={{
+          ...filterStyle,
+          clipPath: trimClip,
+        }}
+      />
+      <ComicPageOverlays
+        mokuroPage={mokuroPage}
+        aiBubbles={aiBubbles}
+        onLookupMokuro={onLookupMokuro}
+      />
+    </div>
   )
 }
 
@@ -1685,14 +2484,16 @@ function WebtoonPageItem({
   archive,
   pageIndex,
   filterStyle,
+  trimBox = null,
   onVisible,
-  onDimensions,
+  onImageReady,
 }: {
   archive: ComicArchiveDocument
   pageIndex: number
   filterStyle: CSSProperties
+  trimBox?: ComicTrimBox | null
   onVisible: (oneBasedPage: number) => void
-  onDimensions: (index: number, w: number, h: number) => void
+  onImageReady: (index: number, img: HTMLImageElement) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [shouldLoad, setShouldLoad] = useState(pageIndex < 5)
@@ -1739,6 +2540,10 @@ function WebtoonPageItem({
     }
   }, [archive, pageIndex, shouldLoad])
 
+  const trimClip = trimBox
+    ? `inset(${(trimBox.top * 100).toFixed(2)}% ${(trimBox.right * 100).toFixed(2)}% ${(trimBox.bottom * 100).toFixed(2)}% ${(trimBox.left * 100).toFixed(2)}%)`
+    : undefined
+
   return (
     <div ref={ref} data-comic-page={pageIndex + 1} className="w-full">
       {url ? (
@@ -1748,11 +2553,12 @@ function WebtoonPageItem({
           draggable={false}
           decoding="async"
           loading="lazy"
-          onLoad={(e) =>
-            onDimensions(pageIndex, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
-          }
+          onLoad={(e) => onImageReady(pageIndex, e.currentTarget)}
           className="block h-auto w-full"
-          style={filterStyle}
+          style={{
+            ...filterStyle,
+            clipPath: trimClip,
+          }}
         />
       ) : (
         <div className="flex min-h-[60vh] w-full items-center justify-center bg-black/15">

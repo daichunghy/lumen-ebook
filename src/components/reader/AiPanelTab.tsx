@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GitFork,
   History,
   Languages,
   MessageSquare,
@@ -20,6 +21,7 @@ import {
   RotateCcw,
   Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -27,6 +29,7 @@ import {
   X,
 } from 'lucide-react'
 import { AiMarkdown } from '@/components/reader/AiMarkdown'
+import { MindmapPanelView, XrayPanelView } from '@/components/reader/XrayMindmapView'
 import { Button, Spinner } from '@/components/ui/Button'
 import {
   AI_LANGUAGES,
@@ -171,6 +174,7 @@ export function AiPanelTab({
   const [streamingText, setStreamingText] = useState('')
   const [toolStatus, setToolStatus] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [subTab, setSubTab] = useState<'chat' | 'xray' | 'mindmap'>('chat')
 
   const abortRef = useRef<AbortController | null>(null)
   const scrollEndRef = useRef<HTMLDivElement>(null)
@@ -479,36 +483,99 @@ export function AiPanelTab({
     }
   }
 
-  if (!configured || setupMode !== null) {
-    const isAdd = !configured || setupMode === 'add'
-    const editingProfile = isAdd ? null : activeProfile
-    return (
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <InlineAiSetup
-          key={isAdd ? `add-${profiles.length}` : `edit-${editingProfile?.id ?? 'none'}`}
-          initial={editingProfile}
-          isNew={isAdd}
-          profiles={profiles}
-          canCancel={configured}
-          onSelectExisting={(id) => {
-            void selectProfile(id)
-            setSetupMode(null)
-          }}
-          onDeleteProfile={(p) => {
-            void removeProfile(p.id)
-            toast.info(`Đã xoá model “${p.name}”`)
-          }}
-          upsertProfile={upsertProfile}
-          onDone={() => setSetupMode(null)}
-        />
-      </div>
-    )
-  }
+  const showSetup = setupMode !== null || !configured
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Studio AI header: Conversation bar + Model bar + Quick Actions */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--reader-line)] bg-[var(--reader-panel-solid)] p-3">
+      {/* 3-pill AI Studio Switcher: Chat | X-Ray | Mindmap */}
+      <div className="shrink-0 border-b border-[var(--reader-line)] bg-[var(--reader-panel-solid)] px-3 pt-2.5 pb-2">
+        <div className="grid grid-cols-3 gap-1 rounded-full border border-[var(--reader-line)] bg-[var(--reader-hover)]/65 p-0.5">
+          {(
+            [
+              { id: 'chat', label: 'Trò chuyện', icon: MessageSquare },
+              { id: 'xray', label: 'X-Ray', icon: ShieldCheck },
+              { id: 'mindmap', label: 'Sơ đồ', icon: GitFork },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSubTab(item.id)}
+              className={cn(
+                'inline-flex h-7 items-center justify-center gap-1 rounded-full text-[11px] font-semibold transition',
+                subTab === item.id
+                  ? 'bg-[var(--reader-panel-solid)] text-accent-text shadow-xs'
+                  : 'reader-muted hover:text-current',
+              )}
+            >
+              <item.icon size={12} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {subTab === 'xray' && (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <XrayPanelView
+            bookId={bookId}
+            numPages={numPages}
+            currentPage={currentPage}
+            aiConfig={activeConfig}
+            configured={configured}
+            agentContext={agentContext}
+            onJumpPage={onJumpPage}
+            onOpenSetup={() => {
+              setSubTab('chat')
+              setSetupMode('add')
+            }}
+          />
+        </div>
+      )}
+
+      {subTab === 'mindmap' && (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <MindmapPanelView
+            bookId={bookId}
+            bookTitle={agentContext.book.title}
+            currentPage={currentPage}
+            aiConfig={activeConfig}
+            configured={configured}
+            agentContext={agentContext}
+            onOpenSetup={() => {
+              setSubTab('chat')
+              setSetupMode('add')
+            }}
+          />
+        </div>
+      )}
+
+      {subTab === 'chat' && showSetup && (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <InlineAiSetup
+            key={setupMode === 'edit' ? `edit-${activeProfile?.id ?? 'none'}` : `add-${profiles.length}`}
+            initial={setupMode === 'edit' ? activeProfile : null}
+            isNew={!configured || setupMode === 'add'}
+            profiles={profiles}
+            canCancel={configured}
+            onSelectExisting={(id) => {
+              void selectProfile(id)
+              setSetupMode(null)
+            }}
+            onDeleteProfile={(p) => {
+              void removeProfile(p.id)
+              toast.info(`Đã xoá model “${p.name}”`)
+            }}
+            upsertProfile={upsertProfile}
+            onDone={() => setSetupMode(null)}
+          />
+        </div>
+      )}
+
+      {subTab === 'chat' && !showSetup && (
+        <>
+          {/* Studio AI header: Conversation bar + Model bar + Quick Actions */}
+          <div className="shrink-0 space-y-2.5 border-b border-[var(--reader-line)] bg-[var(--reader-panel-solid)] p-3">
         {/* Row 1: Conversation Switcher + Prominent "+ Mới" New Chat Button */}
         <div className="flex items-center gap-1.5">
           <button
@@ -1004,6 +1071,8 @@ export function AiPanelTab({
           )}
         </form>
       </div>
+        </>
+      )}
     </div>
   )
 }

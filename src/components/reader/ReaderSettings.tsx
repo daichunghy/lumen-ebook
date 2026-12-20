@@ -14,6 +14,7 @@ import {
   Sun,
   Type,
   Volume2,
+  Zap,
 } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
@@ -77,6 +78,13 @@ interface ReaderSettingsProps {
   rate: number
   onRate: (value: number) => void
   onShowShortcuts: () => void
+  bionicReading?: boolean
+  onBionicReading?: (value: boolean) => void
+  readingRuler?: boolean
+  onReadingRuler?: (value: boolean) => void
+  autoScrollSpeed?: number
+  onAutoScrollSpeed?: (value: number) => void
+  onOpenRsvp?: () => void
 }
 
 const TABS: { id: SettingsTab; label: string; icon: typeof List }[] = [
@@ -163,6 +171,13 @@ function LayoutTab({
   onReflowWidth,
   reflowFont,
   onReflowFont,
+  bionicReading = false,
+  onBionicReading,
+  readingRuler = false,
+  onReadingRuler,
+  autoScrollSpeed = 0,
+  onAutoScrollSpeed,
+  onOpenRsvp,
 }: ReaderSettingsProps) {
   const reflow = viewMode === 'reflow'
   return (
@@ -348,6 +363,72 @@ function LayoutTab({
           <Switch checked={focusMode} onChange={onFocusMode} label="Chế độ đọc tối giản" />
         }
       />
+      {(onBionicReading || onReadingRuler || onAutoScrollSpeed || onOpenRsvp) && (
+        <>
+          <Divider />
+          <Section label="Công cụ đọc tập trung & tốc độ" hint="Tối ưu cho đọc sâu, tập trung hoặc đọc nhanh.">
+            <div className="space-y-3">
+              {onBionicReading && (
+                <Row
+                  title="Đọc nhanh Bionic"
+                  hint="Tô đậm phần đầu mỗi từ để mắt lướt nhanh (hỗ trợ chế độ Văn bản)."
+                  control={
+                    <Switch checked={bionicReading} onChange={onBionicReading} label="Đọc nhanh Bionic" />
+                  }
+                />
+              )}
+              {onReadingRuler && (
+                <Row
+                  title="Thước kẻ dòng đọc"
+                  hint="Giữ khung sáng nổi bật dòng đang đọc, làm dịu các dòng xung quanh."
+                  control={
+                    <Switch checked={readingRuler} onChange={onReadingRuler} label="Thước kẻ dòng đọc" />
+                  }
+                />
+              )}
+              {onAutoScrollSpeed && (
+                <Row
+                  title="Tự động cuộn trang"
+                  hint="Cuộn mượt rảnh tay trong chế độ Cuộn hoặc Văn bản."
+                  control={
+                    <div className="flex items-center gap-1">
+                      {[0, 1, 2, 3].map((spd) => (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => onAutoScrollSpeed(spd)}
+                          className={cn(
+                            'rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition',
+                            autoScrollSpeed === spd
+                              ? 'border-accent bg-accent-soft text-accent-text'
+                              : 'border-line bg-surface-2 text-muted hover:text-ink',
+                          )}
+                        >
+                          {spd === 0 ? 'Tắt' : `${spd}×`}
+                        </button>
+                      ))}
+                    </div>
+                  }
+                />
+              )}
+              {onOpenRsvp && (
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Zap size={13} />}
+                    onClick={() => {
+                      onOpenRsvp()
+                    }}
+                  >
+                    Mở đọc nhanh RSVP
+                  </Button>
+                </div>
+              )}
+            </div>
+          </Section>
+        </>
+      )}
       <div className="flex items-center gap-2 rounded-2xl border border-line/80 bg-surface-2/50 p-3">
         <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
           <Focus size={15} />

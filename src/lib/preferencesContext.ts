@@ -37,6 +37,11 @@ export interface Preferences {
   ttsRate: number
   ttsVoice: string
   autoTurn: boolean
+
+  /** Deep reading & speed enhancers (#12). */
+  bionicReading: boolean
+  readingRuler: boolean
+  autoScrollSpeed: number
 }
 
 export const ACCENTS: { id: Accent; label: string; swatch: string }[] = [

@@ -9,6 +9,7 @@ import {
   Highlighter,
   LayoutGrid,
   List,
+  Quote,
   Search,
   Sparkles,
   Trash2,
@@ -19,11 +20,11 @@ import { AiPanelTab } from '@/components/reader/AiPanelTab'
 import { Button, IconButton, Spinner } from '@/components/ui/Button'
 import type { PdfAgentContext } from '@/lib/aiPdfAgent'
 import type { TranslationDisplayMode, TranslationJobState } from '@/lib/aiTranslator'
+import { downloadTextFile, exportBookNotesMarkdown, notesMarkdownFilename } from '@/lib/exportNotes'
 import { RENDER_PRIORITY, schedulePdfTask } from '@/lib/pdfScheduler'
-import type { Bookmark, DocumentInsight, Highlight, SearchHit, TocItem } from '@/lib/types'
+import type { Book, Bookmark, DocumentInsight, Highlight, SearchHit, TocItem } from '@/lib/types'
 import { cn, formatNumber, HIGHLIGHT_COLORS, relativeTime } from '@/lib/utils'
 import { findVietnameseMatches } from '@/lib/vietnameseSearch'
-import { downloadNotesMarkdown } from '@/lib/notesMarkdown'
 
 export type ReaderTab = 'toc' | 'pages' | 'search' | 'marks' | 'notes' | 'ai'
 
@@ -47,6 +48,7 @@ interface ReaderPanelProps {
   highlights: Highlight[]
   onOpenHighlight: (highlight: Highlight) => void
   onDeleteHighlight: (highlight: Highlight) => void
+  onQuoteCard?: (highlight: Highlight) => void
   searchQuery: string
   onSearchQueryChange: (value: string) => void
   onSearch: () => void
@@ -102,6 +104,7 @@ export function ReaderPanel({
   highlights,
   onOpenHighlight,
   onDeleteHighlight,
+  onQuoteCard,
   searchQuery,
   onSearchQueryChange,
   onSearch,
@@ -250,12 +253,13 @@ export function ReaderPanel({
           )}
           {open && tab === 'notes' && (
             <NotesTab
-              bookTitle={agentContext.book.title}
-              bookAuthor={agentContext.book.author}
+              book={agentContext.book}
+              bookmarks={bookmarks}
               highlights={highlights}
               onOpen={onOpenHighlight}
               onJump={onJumpPage}
               onDelete={onDeleteHighlight}
+              onQuoteCard={onQuoteCard}
             />
           )}
           {open && tab === 'ai' && (
@@ -829,26 +833,29 @@ function MarksTab({
 }
 
 function NotesTab({
-  bookTitle,
-  bookAuthor,
+  book,
+  bookmarks,
   highlights,
   onOpen,
   onJump,
   onDelete,
+  onQuoteCard,
 }: {
-  bookTitle: string
-  bookAuthor: string
+  book: Book
+  bookmarks: Bookmark[]
   highlights: Highlight[]
   onOpen: (highlight: Highlight) => void
   onJump: (page: number) => void
   onDelete: (highlight: Highlight) => void
+  onQuoteCard?: (highlight: Highlight) => void
 }) {
   const sorted = [...highlights].sort((a, b) => a.page - b.page || a.createdAt - b.createdAt)
 
   const handleExportNotes = () => {
-    if (sorted.length === 0) return
-    downloadNotesMarkdown(bookTitle, bookAuthor, sorted)
-    toast.success(`Đã xuất ${sorted.length} ghi chú ra tệp Markdown (.md)`)
+    if (sorted.length === 0 && bookmarks.length === 0) return
+    const md = exportBookNotesMarkdown(book, sorted, bookmarks)
+    downloadTextFile(notesMarkdownFilename(book.title), md, 'text/markdown;charset=utf-8')
+    toast.success(`Đã xuất ${sorted.length} ghi chú chuẩn Obsidian (.md)`)
   }
 
   if (sorted.length === 0) {
@@ -915,6 +922,17 @@ function NotesTab({
             >
               Đến trang
             </button>
+            {onQuoteCard && (
+              <button
+                type="button"
+                onClick={() => onQuoteCard(highlight)}
+                className="reader-btn h-6.5 gap-1 px-2 text-[10px] font-medium"
+                title="Tạo thẻ ảnh trích dẫn"
+              >
+                <Quote size={11} />
+                Thẻ ảnh
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDelete(highlight)}

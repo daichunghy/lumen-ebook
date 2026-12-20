@@ -149,6 +149,16 @@ export async function extractEbookInfo(
   file: File,
   detectedFormat: BookFormat,
 ): Promise<ExtractedEbookInfo> {
+  if (
+    detectedFormat === 'txt' ||
+    detectedFormat === 'md' ||
+    detectedFormat === 'docx' ||
+    detectedFormat === 'html'
+  ) {
+    const { extractTextNovelInfo } = await import('@/lib/textNovel')
+    return extractTextNovelInfo(file, detectedFormat)
+  }
+
   let metadata: FoliateMetadata | undefined
   let coverBlob: Blob | null = null
   let sectionCount = 1
@@ -252,7 +262,13 @@ export async function openFoliateBook(
   blob: Blob,
   fileName: string,
   format: BookFormat,
+  bookId?: string,
 ): Promise<FoliateBook> {
+  if (format === 'txt' || format === 'md' || format === 'docx' || format === 'html') {
+    const { openTextNovelBook } = await import('@/lib/textNovel')
+    return openTextNovelBook(blob, fileName, format, bookId)
+  }
+
   if (format === 'mobi' || format === 'azw3' || format === 'azw') {
     const drmCheck = await checkKindleDrm(blob)
     if (drmCheck.encrypted) {

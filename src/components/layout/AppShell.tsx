@@ -4,10 +4,13 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import {
   BarChart3,
   BookOpen,
+  Brain,
   CheckCircle2,
   Cloud,
   CloudOff,
+  Columns2,
   Download,
+  Globe,
   Heart,
   Library,
   LogIn,
@@ -23,6 +26,7 @@ import { useAuth } from '@/lib/authContext'
 import { bookOwner, db } from '@/lib/db'
 import { useOnlineStatus, useStorageEstimate } from '@/lib/hooks'
 import { usePreferences } from '@/lib/preferencesContext'
+import { nowMs } from '@/lib/vocabFsrs'
 import { cn, formatBytes, initials } from '@/lib/utils'
 
 type IconType = ComponentType<{ size?: number | string; className?: string; strokeWidth?: number }>
@@ -55,12 +59,21 @@ export function AppShell() {
     }
   }, [ownerId]) ?? EMPTY_COUNTS
 
+  const dueVocabCount = useLiveQuery(async () => {
+    const now = nowMs()
+    const cards = await db.vocabCards.where('ownerId').equals(ownerId).toArray()
+    return cards.filter((c) => c.due <= now).length
+  }, [ownerId]) ?? 0
+
   const accountLabel = user
     ? user.displayName || user.email || (user.isAnonymous ? 'Khách đám mây' : 'Tài khoản')
     : 'Chế độ cục bộ'
 
   const shelf = searchParams.get('shelf') ?? 'all'
   const isLibrary = location.pathname === '/'
+  const isVocab = location.pathname === '/vocab'
+  const isOpds = location.pathname === '/opds'
+  const isParallel = location.pathname === '/parallel'
   const isStats = location.pathname === '/stats'
   const isSettings = location.pathname === '/settings'
 
@@ -96,6 +109,9 @@ export function AppShell() {
   ]
 
   const utilityItems: NavItem[] = [
+    { label: 'Từ vựng (FSRS)', to: '/vocab', icon: Brain, count: dueVocabCount, active: isVocab },
+    { label: 'Kho OPDS', to: '/opds', icon: Globe, active: isOpds },
+    { label: 'Đọc song song', to: '/parallel', icon: Columns2, active: isParallel },
     { label: 'Thống kê', to: '/stats', icon: BarChart3, active: isStats },
     { label: 'Cài đặt', to: '/settings', icon: Settings, active: isSettings },
   ]
@@ -353,14 +369,15 @@ export function AppShell() {
         </main>
 
         <nav className="safe-bottom shrink-0 border-t border-line/60 bg-glass-strong backdrop-blur-2xl md:hidden">
-          <div className="grid h-[62px] grid-cols-4">
+          <div className="grid h-[62px] grid-cols-5">
             <MobileNavLink
               to="/"
               label="Thư viện"
               icon={Library}
-              active={isLibrary && (shelf === 'all' || !['reading', 'favorite', 'finished'].includes(shelf))}
+              active={isLibrary}
             />
-            <MobileNavLink to="/?shelf=reading" label="Đang đọc" icon={BookOpen} active={isLibrary && shelf === 'reading'} />
+            <MobileNavLink to="/vocab" label="Từ vựng" icon={Brain} active={isVocab} />
+            <MobileNavLink to="/opds" label="Kho OPDS" icon={Globe} active={isOpds} />
             <MobileNavLink to="/stats" label="Thống kê" icon={BarChart3} active={isStats} />
             <MobileNavLink to="/settings" label="Cài đặt" icon={Settings} active={isSettings} />
           </div>

@@ -38,6 +38,9 @@ const STORAGE_KEYS = {
   ttsRate: 'lumen.ttsRate',
   ttsVoice: 'lumen.ttsVoice',
   autoTurn: 'lumen.autoTurn',
+  bionicReading: 'lumen.bionicReading',
+  readingRuler: 'lumen.readingRuler',
+  autoScrollSpeed: 'lumen.autoScrollSpeed',
 } as const
 
 const DEFAULTS: Preferences = {
@@ -61,6 +64,9 @@ const DEFAULTS: Preferences = {
   ttsRate: 1,
   ttsVoice: '',
   autoTurn: true,
+  bionicReading: false,
+  readingRuler: false,
+  autoScrollSpeed: 0,
 }
 
 const VIEW_MODES: ViewMode[] = ['scroll', 'single', 'spread', 'reflow']
@@ -131,6 +137,9 @@ function readPreferences(): Preferences {
     ttsRate: readNumber(STORAGE_KEYS.ttsRate, DEFAULTS.ttsRate, 0.5, 2),
     ttsVoice: safeGet(STORAGE_KEYS.ttsVoice) ?? DEFAULTS.ttsVoice,
     autoTurn: readBoolean(STORAGE_KEYS.autoTurn, DEFAULTS.autoTurn),
+    bionicReading: readBoolean(STORAGE_KEYS.bionicReading, DEFAULTS.bionicReading),
+    readingRuler: readBoolean(STORAGE_KEYS.readingRuler, DEFAULTS.readingRuler),
+    autoScrollSpeed: readNumber(STORAGE_KEYS.autoScrollSpeed, DEFAULTS.autoScrollSpeed, 0, 120),
   }
 }
 
@@ -153,6 +162,9 @@ const PERSISTED: Partial<Record<keyof Preferences, string>> = {
   ttsRate: STORAGE_KEYS.ttsRate,
   ttsVoice: STORAGE_KEYS.ttsVoice,
   autoTurn: STORAGE_KEYS.autoTurn,
+  bionicReading: STORAGE_KEYS.bionicReading,
+  readingRuler: STORAGE_KEYS.readingRuler,
+  autoScrollSpeed: STORAGE_KEYS.autoScrollSpeed,
 }
 
 interface InstallPromptEvent extends Event {

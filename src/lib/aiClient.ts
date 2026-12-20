@@ -9,9 +9,13 @@ export interface AiToolCall {
   }
 }
 
+export type AiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } }
+
 export interface AiChatPayloadMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string | null
+  content: string | AiContentPart[] | null
   tool_calls?: AiToolCall[]
   tool_call_id?: string
   name?: string

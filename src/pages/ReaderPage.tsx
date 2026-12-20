@@ -60,13 +60,37 @@ export function ReaderPage() {
   )
 }
 
+export function EmbeddedBookReader({ bookId }: { bookId: string }) {
+  const { prefs } = usePreferences()
+  const book = useLiveQuery(
+    async () => (bookId ? ((await db.books.get(bookId)) ?? null) : null),
+    [bookId],
+  )
+  const [attempt, setAttempt] = useState(0)
+
+  if (book === undefined) return <ReaderLoading theme={prefs.readerTheme} embedded />
+  if (book === null) return <ReaderMissing theme={prefs.readerTheme} embedded />
+
+  return (
+    <BookReader
+      key={`emb-${book.id}:${attempt}`}
+      book={book}
+      theme={prefs.readerTheme}
+      embedded
+      onRetry={() => setAttempt((value) => value + 1)}
+    />
+  )
+}
+
 function BookReader({
   book,
   theme,
+  embedded = false,
   onRetry,
 }: {
   book: Book
   theme: ReaderTheme
+  embedded?: boolean
   onRetry: () => void
 }) {
   const [password, setPassword] = useState<string | undefined>(() =>
@@ -105,7 +129,7 @@ function BookReader({
           setState({ status: 'ready-pdf', doc: loaded.doc })
         } else if (category === 'ebook') {
           const { openFoliateBook } = await import('@/lib/ebook')
-          const foliateBook = await openFoliateBook(blob, latest.fileName, format)
+          const foliateBook = await openFoliateBook(blob, latest.fileName, format, latest.id)
           if (cancelled) {
             foliateBook.destroy?.()
             return
@@ -149,18 +173,23 @@ function BookReader({
     }
   }, [book.id, password])
 
-  if (state.status === 'ready-pdf') return <Reader book={book} doc={state.doc} />
+  if (state.status === 'ready-pdf') return <Reader book={book} doc={state.doc} embedded={embedded} />
   if (state.status === 'ready-ebook') {
     return (
-      <Suspense fallback={<ReaderLoading theme={theme} />}>
-        <EbookReader book={book} foliateBook={state.foliateBook} />
+      <Suspense fallback={<ReaderLoading theme={theme} embedded={embedded} />}>
+        <EbookReader
+          book={book}
+          foliateBook={state.foliateBook}
+          embedded={embedded}
+          onReloadBook={onRetry}
+        />
       </Suspense>
     )
   }
   if (state.status === 'ready-comic') {
     return (
-      <Suspense fallback={<ReaderLoading theme={theme} />}>
-        <ComicReader book={book} archive={state.archive} />
+      <Suspense fallback={<ReaderLoading theme={theme} embedded={embedded} />}>
+        <ComicReader book={book} archive={state.archive} embedded={embedded} />
       </Suspense>
     )
   }
@@ -269,10 +298,10 @@ function BookReader({
   )
 }
 
-function ReaderLoading({ theme }: { theme: ReaderTheme }) {
+function ReaderLoading({ theme, embedded = false }: { theme: ReaderTheme; embedded?: boolean }) {
   return (
     <div
-      className="reader-shell flex h-dvh items-center justify-center"
+      className={embedded ? 'reader-shell flex h-full items-center justify-center' : 'reader-shell flex h-dvh items-center justify-center'}
       data-reader-theme={theme}
     >
       <Spinner className="h-6 w-6" />
@@ -280,10 +309,11 @@ function ReaderLoading({ theme }: { theme: ReaderTheme }) {
   )
 }
 
-function ReaderMissing({ theme }: { theme: ReaderTheme }) {
+function ReaderMissing({ theme, embedded = false }: { theme: ReaderTheme; embedded?: boolean }) {
   return (
     <ReaderStateScreen
       theme={theme}
+      embedded={embedded}
       icon={<WifiOff size={22} className="text-amber-500" />}
       eyebrow="Không tìm thấy"
       title="Cuốn sách này không còn trong thư viện"
@@ -302,6 +332,7 @@ function ReaderStateScreen({
   message,
   progress,
   actions,
+  embedded = false,
 }: {
   theme: ReaderTheme
   book?: Book
@@ -311,10 +342,11 @@ function ReaderStateScreen({
   message: string
   progress?: number
   actions: ReactNode
+  embedded?: boolean
 }) {
   return (
     <div
-      className="reader-shell flex h-dvh flex-col overflow-hidden"
+      className={embedded ? 'reader-shell flex h-full flex-col overflow-hidden' : 'reader-shell flex h-dvh flex-col overflow-hidden'}
       data-reader-theme={theme}
     >
       <header className="reader-surface flex h-[58px] shrink-0 items-center gap-1.5 border-b px-2">

@@ -12,11 +12,17 @@ import type {
   DocumentInsight,
   Highlight,
   LocalAuditReport,
+  OcrPageRecord,
+  OfflineDictionaryRecord,
+  OpdsCatalogRecord,
   ReadingSession,
   SharedCacheRecord,
   SyncStateRecord,
+  TextReplaceRule,
   TranslatedBlock,
   TranslatedPage,
+  VocabCard,
+  XrayCacheRecord,
 } from '@/lib/types'
 import { dateKey } from '@/lib/utils'
 
@@ -34,6 +40,12 @@ class LumenDatabase extends Dexie {
   aiProfiles!: Table<AiModelProfile, string>
   sharedCache!: Table<SharedCacheRecord, string>
   syncState!: Table<SyncStateRecord, string>
+  vocabCards!: Table<VocabCard, string>
+  dictionaries!: Table<OfflineDictionaryRecord, string>
+  ocrPages!: Table<OcrPageRecord, string>
+  xrayCache!: Table<XrayCacheRecord, string>
+  replaceRules!: Table<TextReplaceRule, string>
+  opdsCatalogs!: Table<OpdsCatalogRecord, string>
 
   constructor() {
     super('lumen-reader')
@@ -122,6 +134,26 @@ class LumenDatabase extends Dexie {
       sharedCache: 'code, bookId, contentHash, cachedAt',
       syncState: 'key, updatedAt',
     })
+    this.version(6).stores({
+      books:
+        'id, ownerId, contentHash, title, author, fileName, status, favorite, addedAt, lastOpenedAt, shareCode, *tags',
+      files: 'id',
+      bookmarks: 'id, bookId, page, [bookId+page], createdAt',
+      highlights: 'id, bookId, page, [bookId+page], createdAt',
+      sessions: 'id, bookId, date, updatedAt',
+      translations: 'id, bookId, lang, page, [bookId+lang], [bookId+lang+page], updatedAt',
+      aiChats: 'bookId, updatedAt',
+      aiConversations: 'id, bookId, updatedAt',
+      aiProfiles: 'id, ownerId, isDefault, updatedAt',
+      sharedCache: 'code, bookId, contentHash, cachedAt',
+      syncState: 'key, updatedAt',
+      vocabCards: 'id, ownerId, bookId, word, due, state, createdAt',
+      dictionaries: 'id, name, lang, createdAt',
+      ocrPages: 'id, bookId, page, [bookId+page], updatedAt',
+      xrayCache: 'id, bookId, kind, [bookId+kind], upToPage, updatedAt',
+      replaceRules: 'id, bookId, enabled, order',
+      opdsCatalogs: 'id, url, createdAt',
+    })
   }
 }
 
@@ -148,6 +180,9 @@ export async function deleteBookDeep(bookId: string) {
       db.translations,
       db.aiChats,
       db.aiConversations,
+      db.ocrPages,
+      db.xrayCache,
+      db.replaceRules,
     ],
     async () => {
       await Promise.all([
@@ -159,6 +194,9 @@ export async function deleteBookDeep(bookId: string) {
         db.translations.where('bookId').equals(bookId).delete(),
         db.aiChats.delete(bookId),
         db.aiConversations.where('bookId').equals(bookId).delete(),
+        db.ocrPages.where('bookId').equals(bookId).delete(),
+        db.xrayCache.where('bookId').equals(bookId).delete(),
+        db.replaceRules.where('bookId').equals(bookId).delete(),
       ])
     },
   )
