@@ -35,7 +35,10 @@ function quoteText(value: string): string[] {
     if (!line.trim()) return '>'
     const indent = line.match(/^[ \t]+/)?.[0] ?? ''
     const encoded = indent.replace(/ /g, '&#32;').replace(/\t/g, '&#9;')
-    return `> ${encoded}${escapeMarkdown(line.slice(indent.length))}`
+    const content = line.slice(indent.length)
+    // Separator-only lines would turn a quote into a heading or horizontal rule.
+    const literal = /^(?:={2,}|-{2,})[ \t]*$/.test(content) ? `\\${content}` : escapeMarkdown(content)
+    return `> ${encoded}${literal}`
   })
 }
 

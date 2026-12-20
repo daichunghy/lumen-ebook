@@ -31,3 +31,13 @@ test('normalizes unsafe filenames without splitting emoji',()=>{
  assert.equal(notesMarkdownFilename('a'.repeat(47)+'📚tail'), 'a'.repeat(47)+'📚 - Ghi chu.md')
  assert.equal(notesMarkdownFilename('/??<>\0...'), 'Lumen - Ghi chu.md')
 })
+
+test('renders lines of equals signs and hyphens as literal quote text', () => {
+  const md = exportBookNotesMarkdown(book, [{
+    ...highlights[0],
+    text: 'Mở đầu\n===\n\n---\n\nngày 2026-12-19',
+    note: 'Ghi chú\n--\n\n     ====\n\n! Đọc tiếp!',
+  }], bookmarks, 'section')
+  assert.ok(md.includes('> Mở đầu\n> \\===\n>\n> \\---\n>\n> ngày 2026-12-19'))
+  assert.ok(md.includes('> Ghi chú\n> \\--\n>\n> &#32;&#32;&#32;&#32;&#32;\\====\n>\n> \\! Đọc tiếp!'))
+})
